@@ -244,7 +244,7 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
     };
 
     e.getAllVisibleStates = () => {
-        return new Array(e.children.length).fill(true);
+        return e.children.map(child => (Element.isElement(child) ? e.isVisible(child) : true));
     };
 
     e.getRoughHeight = (element: Element, defaultHeight?: number) => {

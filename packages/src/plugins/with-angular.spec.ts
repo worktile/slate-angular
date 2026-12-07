@@ -31,6 +31,19 @@ describe('with-angular', () => {
         configEditor();
     });
 
+    describe('getAllVisibleStates', () => {
+        it('should delegate to isVisible by default', () => {
+            angularEditor.children = [
+                { type: 'paragraph', children: [{ text: 'visible-1' }] },
+                { type: 'paragraph', hidden: true, children: [{ text: 'hidden-2' }] } as any,
+                { type: 'paragraph', children: [{ text: 'visible-3' }] }
+            ];
+            angularEditor.isVisible = element => !(element as any).hidden;
+
+            expect(angularEditor.getAllVisibleStates()).toEqual([true, false, true]);
+        });
+    });
+
     describe('onChange', () => {
         it('default onChange was called', fakeAsync(() => {
             spyOn(angularEditor, 'onChange').and.callThrough();

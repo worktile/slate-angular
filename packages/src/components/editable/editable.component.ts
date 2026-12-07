@@ -332,10 +332,11 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                     this.indicsOfNeedRemeasured$.next({ indics: remeasureIndics, tryUpdateViewport: true });
                 }
             } else {
+                const { visibleChildren, visibleIndics } = this.getVisibleChildren();
                 if (!this.listRender.initialized) {
-                    this.listRender.initialize(this.editor.children, this.editor, this.context);
+                    this.listRender.initialize(visibleChildren, this.editor, this.context, 0, visibleIndics);
                 } else {
-                    this.listRender.update(this.editor.children, this.editor, this.context);
+                    this.listRender.update(visibleChildren, this.editor, this.context, 0, visibleIndics);
                 }
             }
             this.cdr.markForCheck();
@@ -925,12 +926,31 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         return selection;
     }
 
-    private isSelectionInvisible(selection: Range) {
+    private getVisibleChildren() {
+        const visibleStates = this.editor.getAllVisibleStates();
+        const visibleChildren: Descendant[] = [];
+        const visibleIndics: number[] = [];
+        this.editor.children.forEach((child, index) => {
+            if (visibleStates[index] !== false) {
+                visibleChildren.push(child);
+                visibleIndics.push(index);
+            }
+        });
+        return { visibleStates, visibleChildren, visibleIndics };
+    }
+
+    private isSelectionInvisible(selection: Range, visibleStates?: boolean[]) {
         const anchorIndex = selection.anchor.path[0];
         const focusIndex = selection.focus.path[0];
         const anchorElement = this.editor.children[anchorIndex] as Element | undefined;
         const focusElement = this.editor.children[focusIndex] as Element | undefined;
-        return !anchorElement || !focusElement || !this.editor.isVisible(anchorElement) || !this.editor.isVisible(focusElement);
+        if (!anchorElement || !focusElement) {
+            return true;
+        }
+        if (visibleStates) {
+            return visibleStates[anchorIndex] === false || visibleStates[focusIndex] === false;
+        }
+        return !this.editor.isVisible(anchorElement) || !this.editor.isVisible(focusElement);
     }
 
     /**
@@ -1077,10 +1097,13 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
     forceRender() {
         this.updateContext();
+        let visibleStates: boolean[] | undefined;
         if (this.isEnabledVirtualScroll()) {
             this.updateListRenderAndRemeasureHeights('forceRender');
         } else {
-            this.listRender.update(this.editor.children, this.editor, this.context);
+            const visibleResult = this.getVisibleChildren();
+            visibleStates = visibleResult.visibleStates;
+            this.listRender.update(visibleResult.visibleChildren, this.editor, this.context, 0, visibleResult.visibleIndics);
         }
         // repair collaborative editing when Chinese input is interrupted by other users' cursors
         // when the DOMElement where the selection is located is removed
@@ -1115,7 +1138,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 }
             }, 0);
         }
-        if (this.editor.selection && this.isSelectionInvisible(this.editor.selection)) {
+        if (this.editor.selection && this.isSelectionInvisible(this.editor.selection, visibleStates)) {
             Transforms.deselect(this.editor);
             return;
         } else {
@@ -1129,7 +1152,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             if (this.isEnabledVirtualScroll()) {
                 this.updateListRenderAndRemeasureHeights('render');
             } else {
-                this.listRender.update(this.editor.children, this.editor, this.context);
+                const { visibleChildren, visibleIndics } = this.getVisibleChildren();
+                this.listRender.update(visibleChildren, this.editor, this.context, 0, visibleIndics);
             }
         }
     }
