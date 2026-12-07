@@ -1,5 +1,13 @@
 # Changelog
 
+## 22.0.3
+
+### Patch Changes
+
+- [#348](https://github.com/worktile/slate-angular/pull/348) [`71fa93336daeddf5f7256c1360441d5ef5227450`](https://github.com/worktile/slate-angular/commit/71fa93336daeddf5f7256c1360441d5ef5227450) Thanks [@pubuzhixing8](https://github.com/pubuzhixing8)! - Filter invisible top-level elements using `getAllVisibleStates` when virtual scroll is disabled, unifying visibility rendering behavior with virtual scroll mode.
+
+- [#349](https://github.com/worktile/slate-angular/pull/349) [`21c484c10fdecc5a846abd7772677585e30e4d8e`](https://github.com/worktile/slate-angular/commit/21c484c10fdecc5a846abd7772677585e30e4d8e) Thanks [@pubuzhixing8](https://github.com/pubuzhixing8)! - clamp trailing external boundary DOM selections (e.g. triple-click in a readonly editor) back to the editor end so copying preserves rich text and Slate fragments, and skip `preventDefault()` in `onDOMCopy` when Slate has no valid selection so real cross-container selections fall back to native browser copy
+
 ## 22.0.2
 
 ### Patch Changes
