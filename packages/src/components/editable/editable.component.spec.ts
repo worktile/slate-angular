@@ -212,4 +212,127 @@ describe('Editable Component', () => {
         expect(component.editor.selection).toEqual(selection);
         externalInput.remove();
     }));
+
+    describe('visibility rendering without virtual scroll', () => {
+        const setupCollapsibleHeading = () => {
+            component.editor.isVisible = element => {
+                const index = component.editor.children.indexOf(element);
+                if (index <= 0) {
+                    return true;
+                }
+                const first = component.editor.children[0] as any;
+                if (first.collapsed && (element as any).type !== 'heading') {
+                    return false;
+                }
+                return true;
+            };
+            component.editor.getAllVisibleStates = () => component.editor.children.map(child => component.editor.isVisible(child as any));
+        };
+
+        it('should not render invisible elements and preserve real indices for visible elements', fakeAsync(() => {
+            setupCollapsibleHeading();
+            component.value = [
+                { type: 'heading', collapsed: true, children: [{ text: 'Heading 1' }] } as any,
+                { type: 'paragraph', children: [{ text: 'Hidden 1' }] },
+                { type: 'paragraph', children: [{ text: 'Hidden 2' }] },
+                { type: 'heading', collapsed: false, children: [{ text: 'Heading 2' }] } as any
+            ];
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+
+            const rootEl = fixture.debugElement.nativeElement as HTMLElement;
+            const renderedElements = rootEl.querySelectorAll('[data-slate-node="element"]');
+            expect(renderedElements.length).toBe(2);
+            expect(renderedElements[0].textContent).toContain('Heading 1');
+            expect(renderedElements[1].textContent).toContain('Heading 2');
+            expect(AngularEditor.findPath(component.editor, component.editor.children[0])).toEqual([0]);
+            expect(AngularEditor.findPath(component.editor, component.editor.children[3])).toEqual([3]);
+        }));
+
+        it('should mount hidden elements on expand and destroy them on collapse in order', fakeAsync(() => {
+            setupCollapsibleHeading();
+            component.value = [
+                { type: 'heading', collapsed: true, children: [{ text: 'Heading 1' }] } as any,
+                { type: 'paragraph', children: [{ text: 'Hidden 1' }] },
+                { type: 'paragraph', children: [{ text: 'Hidden 2' }] },
+                { type: 'heading', collapsed: false, children: [{ text: 'Heading 2' }] } as any
+            ];
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+
+            // expand
+            Transforms.setNodes(component.editor, { collapsed: false } as any, { at: [0] });
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+
+            const rootEl = fixture.debugElement.nativeElement as HTMLElement;
+            let renderedElements = rootEl.querySelectorAll('[data-slate-node="element"]');
+            expect(renderedElements.length).toBe(4);
+            expect(Array.from(renderedElements).map(el => el.textContent?.trim())).toEqual([
+                'Heading 1',
+                'Hidden 1',
+                'Hidden 2',
+                'Heading 2'
+            ]);
+            expect(AngularEditor.findPath(component.editor, component.editor.children[3])).toEqual([3]);
+
+            // collapse again
+            Transforms.setNodes(component.editor, { collapsed: true } as any, { at: [0] });
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+
+            renderedElements = rootEl.querySelectorAll('[data-slate-node="element"]');
+            expect(renderedElements.length).toBe(2);
+            expect(renderedElements[0].textContent).toContain('Heading 1');
+            expect(renderedElements[1].textContent).toContain('Heading 2');
+            expect(AngularEditor.findPath(component.editor, component.editor.children[3])).toEqual([3]);
+        }));
+
+        it('should update real indices of visible elements when hidden elements are inserted above', fakeAsync(() => {
+            setupCollapsibleHeading();
+            component.value = [
+                { type: 'heading', collapsed: true, children: [{ text: 'Heading 1' }] } as any,
+                { type: 'paragraph', children: [{ text: 'Hidden 1' }] },
+                { type: 'heading', collapsed: false, children: [{ text: 'Heading 2' }] } as any
+            ];
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+
+            expect(AngularEditor.findPath(component.editor, component.editor.children[2])).toEqual([2]);
+
+            Transforms.insertNodes(component.editor, { type: 'paragraph', children: [{ text: 'Hidden 2' }] }, { at: [2] });
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+
+            const rootEl = fixture.debugElement.nativeElement as HTMLElement;
+            const renderedElements = rootEl.querySelectorAll('[data-slate-node="element"]');
+            expect(renderedElements.length).toBe(2);
+            expect(AngularEditor.findPath(component.editor, component.editor.children[3])).toEqual([3]);
+        }));
+
+        it('should deselect without throwing when selection lands inside an invisible element', fakeAsync(() => {
+            component.editor.getAllVisibleStates = () => [true, false];
+            component.value = [
+                { type: 'paragraph', children: [{ text: 'Visible' }] },
+                { type: 'paragraph', children: [{ text: 'Hidden' }] }
+            ];
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+
+            expect(() => {
+                Transforms.select(component.editor, { anchor: { path: [1, 0], offset: 0 }, focus: { path: [1, 0], offset: 0 } });
+                fixture.detectChanges();
+                flush();
+                fixture.detectChanges();
+            }).not.toThrow();
+            expect(component.editor.selection).toBeNull();
+        }));
+    });
 });
