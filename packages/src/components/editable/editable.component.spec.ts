@@ -335,4 +335,156 @@ describe('Editable Component', () => {
             expect(component.editor.selection).toBeNull();
         }));
     });
+
+    describe('readonly trailing boundary selection and copy', () => {
+        const externalElements: HTMLElement[] = [];
+
+        const renderReadonlyValue = (value: any) => {
+            component.readonly = true;
+            component.value = value;
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+        };
+
+        const createExternalSibling = (text: string, options: { className?: string; userSelect?: string } = {}) => {
+            const editable = (fixture.nativeElement as HTMLElement).querySelector('slate-editable')!;
+            const el = document.createElement('span');
+            if (options.className) {
+                el.className = options.className;
+            }
+            if (options.userSelect) {
+                el.style.userSelect = options.userSelect;
+            }
+            el.textContent = text;
+            editable.parentElement!.appendChild(el);
+            externalElements.push(el);
+            return el;
+        };
+
+        const selectDomRange = (startContainer: Node, startOffset: number, endContainer: Node, endOffset: number) => {
+            const selection = window.getSelection()!;
+            const range = document.createRange();
+            range.setStart(startContainer, startOffset);
+            range.setEnd(endContainer, endOffset);
+            selection.removeAllRanges();
+            selection.addRange(range);
+        };
+
+        const dispatchCopyEvent = (target: EventTarget) => {
+            const clipboardData = new DataTransfer();
+            const event = new Event('copy', { bubbles: true, cancelable: true }) as ClipboardEvent;
+            Object.defineProperty(event, 'clipboardData', { value: clipboardData });
+            target.dispatchEvent(event);
+            return { event, clipboardData };
+        };
+
+        afterEach(() => {
+            window.getSelection()?.removeAllRanges();
+            while (externalElements.length > 0) {
+                externalElements.pop()?.remove();
+            }
+        });
+
+        it('should clamp triple-click selection that ends at external comment-name offset 0 and preserve rich text copy', fakeAsync(() => {
+            renderReadonlyValue([
+                { type: 'paragraph', children: [{ text: 'first paragraph' }] },
+                { type: 'paragraph', children: [{ text: 'second ', bold: true }, { text: 'paragraph' }] }
+            ]);
+            const commentName = createExternalSibling('高一法', { className: 'comment-name' });
+            const textNodes = document.querySelectorAll('[editable-text]');
+            const boldTextNode = textNodes[1].firstChild!;
+
+            selectDomRange(boldTextNode, 0, commentName, 0);
+            dispatchFakeEvent(document, 'selectionchange');
+
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [1, 0], offset: 0 },
+                focus: Editor.end(component.editor, [])
+            });
+            expect(component.editor.getFragment()).toEqual([
+                { type: 'paragraph', children: [{ text: 'second ', bold: true }, { text: 'paragraph' }] }
+            ]);
+
+            const setFragmentDataSpy = spyOn(AngularEditor, 'setFragmentData').and.stub();
+            const { event, clipboardData } = dispatchCopyEvent(boldTextNode.parentElement!);
+
+            expect(event.defaultPrevented).toBeTrue();
+            expect(setFragmentDataSpy).toHaveBeenCalledWith(component.editor, clipboardData, 'copy');
+        }));
+
+        it('should clamp trailing boundary selection when skipping external user-select: none elements', fakeAsync(() => {
+            renderReadonlyValue([{ type: 'paragraph', children: [{ text: 'readonly comment text' }] }]);
+            createExternalSibling('高', { userSelect: 'none' });
+            const commentName = createExternalSibling('高一法', { className: 'comment-name' });
+            const textNode = document.querySelector('[editable-text]')!.firstChild!;
+
+            selectDomRange(textNode, 0, commentName, 0);
+            dispatchFakeEvent(document, 'selectionchange');
+
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [0, 0], offset: 0 },
+                focus: Editor.end(component.editor, [])
+            });
+        }));
+
+        it('should sync and clamp trailing selection directly on copy even if selectionchange has not fired yet', fakeAsync(() => {
+            renderReadonlyValue([{ type: 'paragraph', children: [{ text: 'stale selection text' }] }]);
+            const commentName = createExternalSibling('高一法', { className: 'comment-name' });
+            const textNode = document.querySelector('[editable-text]')!.firstChild!;
+
+            // First establish an older partial Slate selection (e.g. double-click before triple-click)
+            selectDomRange(textNode, 0, textNode, 5);
+            dispatchFakeEvent(document, 'selectionchange');
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [0, 0], offset: 0 },
+                focus: { path: [0, 0], offset: 5 }
+            });
+
+            // Now expand the DOM selection to trailing external offset 0 without firing selectionchange first
+            selectDomRange(textNode, 0, commentName, 0);
+
+            const setFragmentDataSpy = spyOn(AngularEditor, 'setFragmentData').and.stub();
+            const { event, clipboardData } = dispatchCopyEvent(textNode.parentElement!);
+
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [0, 0], offset: 0 },
+                focus: Editor.end(component.editor, [])
+            });
+            expect(event.defaultPrevented).toBeTrue();
+            expect(setFragmentDataSpy).toHaveBeenCalledWith(component.editor, clipboardData, 'copy');
+        }));
+
+        it('should not clamp or preventDefault on copy when real visible external text is selected across containers', fakeAsync(() => {
+            renderReadonlyValue([{ type: 'paragraph', children: [{ text: 'comment one' }] }]);
+            const commentName = createExternalSibling('高一法', { className: 'comment-name' });
+            const textNode = document.querySelector('[editable-text]')!.firstChild!;
+
+            selectDomRange(textNode, 0, commentName.firstChild!, 3);
+            dispatchFakeEvent(document, 'selectionchange');
+
+            expect(component.editor.selection).toBeNull();
+
+            const setFragmentDataSpy = spyOn(AngularEditor, 'setFragmentData').and.stub();
+            const { event } = dispatchCopyEvent(textNode.parentElement!);
+
+            expect(event.defaultPrevented).toBeFalse();
+            expect(setFragmentDataSpy).not.toHaveBeenCalled();
+        }));
+
+        it('should not preventDefault on copy when DOM selection inside editor fails to map to a Slate selection', fakeAsync(() => {
+            renderReadonlyValue([{ type: 'paragraph', children: [{ text: 'unmappable dom' }] }]);
+            const textNode = document.querySelector('[editable-text]')!.firstChild!;
+
+            selectDomRange(textNode, 0, textNode, 5);
+            spyOn(AngularEditor, 'toSlateRange').and.returnValue(null as any);
+            component.editor.selection = null;
+
+            const setFragmentDataSpy = spyOn(AngularEditor, 'setFragmentData').and.stub();
+            const { event } = dispatchCopyEvent(textNode.parentElement!);
+
+            expect(event.defaultPrevented).toBeFalse();
+            expect(setFragmentDataSpy).not.toHaveBeenCalled();
+        }));
+    });
 });

@@ -13,6 +13,7 @@ import { TestingLeafFlavour } from './leaf.flavour';
         <slate-editable
             [editor]="editor"
             [ngModel]="value"
+            [readonly]="readonly"
             [decorate]="decorate"
             [renderLeaf]="renderLeaf"
             [placeholder]="placeholder"
@@ -27,6 +28,8 @@ export class AdvancedEditableComponent implements OnInit {
     editor = withAngular(createEditor());
 
     value: any = createDefaultDocument();
+
+    readonly = false;
 
     decorate: (nodeEntry: NodeEntry) => any[] = () => [];
 

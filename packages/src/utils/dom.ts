@@ -1,4 +1,4 @@
-import { DOMNode, DOMText, isDOMElement, isDOMNode } from 'slate-dom';
+import { DOMElement, DOMNode, DOMText, isDOMElement, isDOMNode } from 'slate-dom';
 
 export const SlateFragmentAttributeKey = 'data-slate-angular-fragment';
 
@@ -99,4 +99,73 @@ export const getContentHeight = (element: globalThis.Element | null) => {
 
 export const getZeroTextNode = (): DOMText => {
     return document.createTextNode('\uFEFF');
+};
+
+const isSelectableVisibleElement = (element: globalThis.Element): boolean => {
+    const view = element.ownerDocument?.defaultView || window;
+    const style = view.getComputedStyle(element);
+    if (style.display === 'none' || style.visibility === 'hidden') {
+        return false;
+    }
+    const userSelect = style.userSelect || (style as CSSStyleDeclaration & { webkitUserSelect?: string }).webkitUserSelect;
+    return userSelect !== 'none';
+};
+
+/**
+ * Check whether a non-collapsed DOM range starts inside the editor and extends only up to
+ * an external boundary without selecting any visible selectable text outside the editor.
+ */
+export const isTrailingExternalBoundaryRange = (editorElement: DOMElement, domRange: globalThis.Range): boolean => {
+    if (domRange.collapsed) {
+        return false;
+    }
+    if (!editorElement.contains(domRange.startContainer) || editorElement.contains(domRange.endContainer)) {
+        return false;
+    }
+    const doc = editorElement.ownerDocument;
+    if (!doc) {
+        return false;
+    }
+
+    let afterRange: globalThis.Range;
+    try {
+        afterRange = doc.createRange();
+        afterRange.setStartAfter(editorElement);
+        afterRange.setEnd(domRange.endContainer, domRange.endOffset);
+    } catch {
+        return false;
+    }
+
+    if (afterRange.collapsed) {
+        return true;
+    }
+
+    const hasSelectableVisibleText = (textNode: Text): boolean => {
+        if (editorElement.contains(textNode)) {
+            return false;
+        }
+        const value = textNode.nodeValue || '';
+        const start = textNode === afterRange.startContainer ? afterRange.startOffset : 0;
+        const end = textNode === afterRange.endContainer ? afterRange.endOffset : value.length;
+        if (end <= start || !value.slice(start, end).trim()) {
+            return false;
+        }
+        const parentEl = textNode.parentElement;
+        return !parentEl || isSelectableVisibleElement(parentEl);
+    };
+
+    const root = afterRange.commonAncestorContainer;
+    if (root.nodeType === 3) {
+        return !hasSelectableVisibleText(root as Text);
+    }
+
+    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+        const textNode = walker.currentNode as Text;
+        if (afterRange.intersectsNode(textNode) && hasSelectableVisibleText(textNode)) {
+            return false;
+        }
+    }
+
+    return true;
 };
