@@ -59,6 +59,7 @@ import {
     isDebugScrollTop,
     isDecoratorRangeListEqual,
     isTextEditableElement,
+    isTrailingExternalBoundaryRange,
     measureHeightByIndics,
     roundTo
 } from '../../utils';
@@ -1290,6 +1291,30 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         return decorations;
     }
 
+    private clampTrailingExternalSelection(editorElement: DOMElement | undefined, domSelection: globalThis.Selection): Range | null {
+        if (!editorElement || domSelection.isCollapsed || domSelection.rangeCount === 0) {
+            return null;
+        }
+        const domRange = domSelection.getRangeAt(0);
+        if (!isTrailingExternalBoundaryRange(editorElement, domRange)) {
+            return null;
+        }
+        try {
+            const anchor = AngularEditor.toSlatePoint(this.editor, [domRange.startContainer, domRange.startOffset], {
+                exactMatch: false,
+                suppressThrow: true
+            });
+            if (!anchor) {
+                return null;
+            }
+            const focus = Editor.end(this.editor, []);
+            const range: Range = { anchor, focus };
+            return Range.isCollapsed(range) ? null : range;
+        } catch {
+            return null;
+        }
+    }
+
     private toSlateSelection() {
         if ((!this.isComposing || IS_ANDROID) && !this.isUpdatingSelection && !this.isDraggingInternally) {
             try {
@@ -1311,10 +1336,17 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
                 const editorElement = EDITOR_TO_ELEMENT.get(this.editor);
                 const hasDomSelectionInEditor =
-                    !!editorElement &&
-                    editorElement.contains(domSelection.anchorNode) &&
-                    editorElement.contains(domSelection.focusNode);
+                    !!editorElement && editorElement.contains(domSelection.anchorNode) && editorElement.contains(domSelection.focusNode);
                 if (!hasDomSelectionInEditor) {
+                    const clampedRange = !this.isTextInputOutsideFocused(activeElement)
+                        ? this.clampTrailingExternalSelection(editorElement, domSelection)
+                        : null;
+                    if (clampedRange) {
+                        if (!this.editor.selection || !Range.equals(clampedRange, this.editor.selection)) {
+                            Transforms.select(this.editor, clampedRange);
+                        }
+                        return;
+                    }
                     Transforms.deselect(this.editor);
                     return;
                 }
@@ -1673,11 +1705,29 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
     private onDOMCopy(event: ClipboardEvent) {
         const window = AngularEditor.getWindow(this.editor);
-        const isOutsideSlate = !hasStringTarget(window.getSelection()) && isTargetInsideVoid(this.editor, event.target);
-        if (!isOutsideSlate && AngularEditor.hasTarget(this.editor, event.target) && !this.isDOMEventHandled(event, this.copy)) {
-            event.preventDefault();
-            AngularEditor.setFragmentData(this.editor, event.clipboardData!, 'copy');
+        const domSelection = window.getSelection();
+        const isOutsideSlate = !hasStringTarget(domSelection) && isTargetInsideVoid(this.editor, event.target);
+        if (isOutsideSlate || !AngularEditor.hasTarget(this.editor, event.target)) {
+            return;
         }
+
+        // Sync the latest DOM selection before copy in case selectionchange has not fired yet.
+        if (domSelection && domSelection.rangeCount > 0) {
+            this.toSlateSelection();
+        }
+
+        if (this.isDOMEventHandled(event, this.copy)) {
+            return;
+        }
+
+        // When Slate has no valid selection (e.g. a real cross-container selection or unmappable DOM),
+        // do not preventDefault so the browser can complete native rich-text copying.
+        if (!this.editor.selection) {
+            return;
+        }
+
+        event.preventDefault();
+        AngularEditor.setFragmentData(this.editor, event.clipboardData!, 'copy');
     }
 
     private onDOMCut(event: ClipboardEvent) {
@@ -2197,7 +2247,12 @@ const preventInsertFromComposition = (event: Event, editor: AngularEditor) => {
     const window = AngularEditor.getWindow(editor);
     const domSelection = window.getSelection();
     // ensure text node insert composition input text
-    if (insertText && domSelection && domSelection.anchorNode instanceof Text && domSelection.anchorNode.textContent?.endsWith(insertText)) {
+    if (
+        insertText &&
+        domSelection &&
+        domSelection.anchorNode instanceof Text &&
+        domSelection.anchorNode.textContent?.endsWith(insertText)
+    ) {
         const textNode = domSelection.anchorNode;
         textNode.splitText(textNode.length - insertText.length).remove();
     }
