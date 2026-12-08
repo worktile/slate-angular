@@ -23,7 +23,7 @@ import { direction } from 'direction';
 import { isKeyHotkey } from 'is-hotkey';
 import { debounceTime, filter, Subject, tap } from 'rxjs';
 import scrollIntoView from 'scroll-into-view-if-needed';
-import { Descendant, Editor, Element, Node, NodeEntry, Path, Range, Selection, Text as SlateText, Transforms } from 'slate';
+import { Descendant, Editor, Element, Node, NodeEntry, Path, Point, Range, Selection, Text as SlateText, Transforms } from 'slate';
 import {
     DOMElement,
     DOMRange,
@@ -1291,6 +1291,45 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         return decorations;
     }
 
+    private getLastRenderedEndPoint(editorElement: DOMElement): Point | null {
+        const findLastRenderedPoint = (node: Descendant, path: Path): Point | null => {
+            const domEl = NODE_TO_ELEMENT.get(node);
+            if (!domEl || !editorElement.contains(domEl)) {
+                return null;
+            }
+            if (SlateText.isText(node)) {
+                return { path, offset: node.text.length };
+            }
+            if (Element.isElement(node)) {
+                if (Editor.isVoid(this.editor, node)) {
+                    return Editor.end(this.editor, path);
+                }
+                if (!this.editor.isExpanded(node)) {
+                    return null;
+                }
+                for (let i = node.children.length - 1; i >= 0; i--) {
+                    const point = findLastRenderedPoint(node.children[i], [...path, i]);
+                    if (point) {
+                        return point;
+                    }
+                }
+            }
+            return null;
+        };
+
+        const visibleStates = this.editor.getAllVisibleStates();
+        for (let i = this.editor.children.length - 1; i >= 0; i--) {
+            if (visibleStates[i] === false) {
+                continue;
+            }
+            const point = findLastRenderedPoint(this.editor.children[i], [i]);
+            if (point) {
+                return point;
+            }
+        }
+        return null;
+    }
+
     private clampTrailingExternalSelection(editorElement: DOMElement | undefined, domSelection: globalThis.Selection): Range | null {
         if (!editorElement || domSelection.isCollapsed || domSelection.rangeCount === 0) {
             return null;
@@ -1307,7 +1346,10 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             if (!anchor) {
                 return null;
             }
-            const focus = Editor.end(this.editor, []);
+            const focus = this.getLastRenderedEndPoint(editorElement);
+            if (!focus || Point.isBefore(focus, anchor)) {
+                return null;
+            }
             const range: Range = { anchor, focus };
             return Range.isCollapsed(range) ? null : range;
         } catch {

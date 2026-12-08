@@ -486,5 +486,102 @@ describe('Editable Component', () => {
             expect(event.defaultPrevented).toBeFalse();
             expect(setFragmentDataSpy).not.toHaveBeenCalled();
         }));
+
+        it('should clamp trailing selection to last visible block when trailing blocks are collapsed and copy without throwing', fakeAsync(() => {
+            spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({} as any);
+            component.editor.getAllVisibleStates = () => [true, false];
+            renderReadonlyValue([
+                { type: 'paragraph', children: [{ text: 'visible heading' }] },
+                { type: 'paragraph', children: [{ text: 'hidden trailing paragraph' }] }
+            ]);
+            const pageCreator = createExternalSibling('发布者', { className: 'page-creator' });
+            const textNodes = document.querySelectorAll('[editable-text]');
+            expect(textNodes.length).toBe(1);
+            const textNode = textNodes[0].firstChild!;
+
+            selectDomRange(textNode, 0, pageCreator, 0);
+            dispatchFakeEvent(document, 'selectionchange');
+
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [0, 0], offset: 0 },
+                focus: { path: [0, 0], offset: 'visible heading'.length }
+            });
+
+            const setFragmentDataSpy = spyOn(AngularEditor, 'setFragmentData').and.callThrough();
+            let event!: ClipboardEvent;
+            let clipboardData!: DataTransfer;
+            expect(() => {
+                ({ event, clipboardData } = dispatchCopyEvent(textNode.parentElement!));
+            }).not.toThrow();
+
+            expect(event.defaultPrevented).toBeTrue();
+            expect(setFragmentDataSpy).toHaveBeenCalledWith(component.editor, clipboardData, 'copy');
+            expect(clipboardData.getData('text/plain').trim()).toBe('visible heading');
+            expect(clipboardData.getData('text/html')).toContain('data-slate-angular-fragment');
+            expect(clipboardData.getData('text/html')).not.toContain('hidden trailing paragraph');
+        }));
+
+        it('should clamp trailing selection before unexpanded container child and copy without throwing', fakeAsync(() => {
+            spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({} as any);
+            component.editor.isExpanded = (element: any) => element.type !== 'toggle-list-item';
+            renderReadonlyValue([
+                {
+                    type: 'toggle-list',
+                    children: [
+                        { type: 'paragraph', children: [{ text: 'toggle title' }] },
+                        {
+                            type: 'toggle-list-item',
+                            children: [{ type: 'paragraph', children: [{ text: 'collapsed hidden body' }] }]
+                        }
+                    ]
+                }
+            ]);
+            const renderedText = (fixture.nativeElement as HTMLElement).textContent || '';
+            expect(renderedText).toContain('toggle title');
+            expect(renderedText).not.toContain('collapsed hidden body');
+
+            const pageCreator = createExternalSibling('发布者', { className: 'page-creator' });
+            const textNode = document.querySelector('[editable-text]')!.firstChild!;
+
+            selectDomRange(textNode, 0, pageCreator, 0);
+            dispatchFakeEvent(document, 'selectionchange');
+
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [0, 0, 0], offset: 0 },
+                focus: { path: [0, 0, 0], offset: 'toggle title'.length }
+            });
+
+            const setFragmentDataSpy = spyOn(AngularEditor, 'setFragmentData').and.callThrough();
+            let event!: ClipboardEvent;
+            let clipboardData!: DataTransfer;
+            expect(() => {
+                ({ event, clipboardData } = dispatchCopyEvent(textNode.parentElement!));
+            }).not.toThrow();
+
+            expect(event.defaultPrevented).toBeTrue();
+            expect(setFragmentDataSpy).toHaveBeenCalledWith(component.editor, clipboardData, 'copy');
+            expect(clipboardData.getData('text/plain').trim()).toBe('toggle title');
+            expect(clipboardData.getData('text/html')).toContain('data-slate-angular-fragment');
+            expect(clipboardData.getData('text/html')).not.toContain('collapsed hidden body');
+        }));
+
+        it('should return null from clampTrailingExternalSelection and fall back to native copy when no rendered endpoint exists', fakeAsync(() => {
+            renderReadonlyValue([{ type: 'paragraph', children: [{ text: 'only visible' }] }]);
+            const pageCreator = createExternalSibling('发布者', { className: 'page-creator' });
+            const textNode = document.querySelector('[editable-text]')!.firstChild!;
+
+            component.editor.getAllVisibleStates = () => [false];
+            selectDomRange(textNode, 0, pageCreator, 0);
+
+            const setFragmentDataSpy = spyOn(AngularEditor, 'setFragmentData').and.stub();
+            let event!: ClipboardEvent;
+            expect(() => {
+                ({ event } = dispatchCopyEvent(textNode.parentElement!));
+            }).not.toThrow();
+
+            expect(component.editor.selection).toBeNull();
+            expect(event.defaultPrevented).toBeFalse();
+            expect(setFragmentDataSpy).not.toHaveBeenCalled();
+        }));
     });
 });
