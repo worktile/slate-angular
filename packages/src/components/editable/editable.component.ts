@@ -1688,35 +1688,13 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         this.lastMouseDownPrevented = event.defaultPrevented;
     }
 
-    private isInteractiveControlTarget(target: EventTarget | null): boolean {
-        const element = isDOMElement(target) ? target : isDOMNode(target) ? target.parentElement : null;
-        if (!element) {
-            return false;
-        }
-        if (element.closest('button, input, textarea, select, option, a, [role="button"]')) {
-            return true;
-        }
-        if (!this.readonly) {
-            return !AngularEditor.hasEditableTarget(this.editor, target);
-        }
-        const editorElement = EDITOR_TO_ELEMENT.get(this.editor);
-        let current: DOMElement | null = element;
-        while (current && current !== editorElement) {
-            if (current.getAttribute('contenteditable') === 'false') {
-                return true;
-            }
-            current = current.parentElement;
-        }
-        return false;
-    }
-
     private collapseClampedSelectionOnClick(event: MouseEvent, wasMouseDownPrevented: boolean) {
         if (
             wasMouseDownPrevented ||
             event.button !== 0 ||
             event.shiftKey ||
             event.detail >= TRIPLE_CLICK ||
-            this.isInteractiveControlTarget(event.target)
+            !AngularEditor.hasEditableTarget(this.editor, event.target)
         ) {
             return;
         }
