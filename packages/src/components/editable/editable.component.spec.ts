@@ -998,5 +998,71 @@ describe('Editable Component', () => {
             expect((component.editor.children[1] as any).children[0].text).toBe('Collapsed body 1');
             expect((component.editor.children[2] as any).children[0].text).toBe('Collapsed body 2');
         }));
+
+        it('should preserve clamped selectAll when clicking an embedded button or mousedown-prevented control inside the editor', fakeAsync(() => {
+            component.editor.getAllVisibleStates = () => [true, false];
+            renderValue([
+                { type: 'paragraph', children: [{ text: '' }] },
+                { type: 'paragraph', children: [{ text: 'Collapsed body' }] }
+            ]);
+
+            AngularEditor.focus(component.editor);
+            component.editor.selectAll();
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+
+            const fullSelection = {
+                anchor: { path: [0, 0], offset: 0 },
+                focus: { path: [1, 0], offset: 'Collapsed body'.length }
+            };
+            expect(component.editor.selection).toEqual(fullSelection);
+
+            const blockEl = AngularEditor.toDOMNode(component.editor, component.editor.children[0]);
+
+            // Case 1: contenteditable="false" button inside the editor (even if mousedown stops propagation)
+            const nonEditableBtn = document.createElement('button');
+            nonEditableBtn.setAttribute('contenteditable', 'false');
+            nonEditableBtn.textContent = 'Action';
+            nonEditableBtn.addEventListener('mousedown', e => {
+                e.preventDefault();
+                e.stopPropagation();
+            });
+            blockEl.appendChild(nonEditableBtn);
+
+            nonEditableBtn.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+            nonEditableBtn.dispatchEvent(new MouseEvent('click', { button: 0, detail: 1, bubbles: true, cancelable: true }));
+            fixture.detectChanges();
+            flush();
+            expect(component.editor.selection).toEqual(fullSelection);
+
+            // Case 2: custom div control inside editor that calls mousedown.preventDefault() to keep selection
+            const customControl = document.createElement('div');
+            customControl.textContent = 'Toolbar icon';
+            customControl.addEventListener('mousedown', e => {
+                e.preventDefault();
+            });
+            blockEl.appendChild(customControl);
+
+            customControl.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+            customControl.dispatchEvent(new MouseEvent('click', { button: 0, detail: 1, bubbles: true, cancelable: true }));
+            fixture.detectChanges();
+            flush();
+            expect(component.editor.selection).toEqual(fullSelection);
+
+            nonEditableBtn.remove();
+            customControl.remove();
+
+            // Subsequent normal left-click on the empty line still cancels selectAll
+            const emptyLineTextEl = document.querySelector('[editable-text]')!;
+            emptyLineTextEl.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+            emptyLineTextEl.dispatchEvent(new MouseEvent('click', { button: 0, detail: 1, bubbles: true, cancelable: true }));
+            fixture.detectChanges();
+            flush();
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [0, 0], offset: 0 },
+                focus: { path: [0, 0], offset: 0 }
+            });
+        }));
     });
 });

@@ -125,6 +125,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     isDraggingInternally = false;
     isUpdatingSelection = false;
     latestElement = null as DOMElement | null;
+    private lastMouseDownPrevented = false;
 
     protected manualListeners: (() => void)[] = [];
 
@@ -372,6 +373,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         this.addEventListener('drop', this.onDOMDrop.bind(this));
         this.addEventListener('focus', this.onDOMFocus.bind(this));
         this.addEventListener('keydown', this.onDOMKeydown.bind(this));
+        this.addEventListener('mousedown', this.onDOMMouseDown.bind(this));
         this.addEventListener('paste', this.onDOMPaste.bind(this));
         BEFORE_INPUT_EVENTS.forEach(event => {
             this.addEventListener(event.name, () => {});
@@ -1682,8 +1684,40 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         IS_FOCUSED.delete(this.editor);
     }
 
-    private collapseClampedSelectionOnClick(event: MouseEvent) {
-        if (event.button !== 0 || event.shiftKey || event.detail >= TRIPLE_CLICK) {
+    private onDOMMouseDown(event: MouseEvent) {
+        this.lastMouseDownPrevented = event.defaultPrevented;
+    }
+
+    private isInteractiveControlTarget(target: EventTarget | null): boolean {
+        const element = isDOMElement(target) ? target : isDOMNode(target) ? target.parentElement : null;
+        if (!element) {
+            return false;
+        }
+        if (element.closest('button, input, textarea, select, option, a, [role="button"]')) {
+            return true;
+        }
+        if (!this.readonly) {
+            return !AngularEditor.hasEditableTarget(this.editor, target);
+        }
+        const editorElement = EDITOR_TO_ELEMENT.get(this.editor);
+        let current: DOMElement | null = element;
+        while (current && current !== editorElement) {
+            if (current.getAttribute('contenteditable') === 'false') {
+                return true;
+            }
+            current = current.parentElement;
+        }
+        return false;
+    }
+
+    private collapseClampedSelectionOnClick(event: MouseEvent, wasMouseDownPrevented: boolean) {
+        if (
+            wasMouseDownPrevented ||
+            event.button !== 0 ||
+            event.shiftKey ||
+            event.detail >= TRIPLE_CLICK ||
+            this.isInteractiveControlTarget(event.target)
+        ) {
             return;
         }
         const clampedRecord = EDITOR_TO_CLAMPED_SELECTION.get(this.editor);
@@ -1710,11 +1744,13 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMClick(event: MouseEvent) {
+        const wasMouseDownPrevented = this.lastMouseDownPrevented;
+        this.lastMouseDownPrevented = false;
         if (!AngularEditor.hasTarget(this.editor, event.target) || !isDOMNode(event.target)) {
             return;
         }
         if (this.readonly) {
-            this.collapseClampedSelectionOnClick(event);
+            this.collapseClampedSelectionOnClick(event, wasMouseDownPrevented);
             return;
         }
         if (this.isDOMEventHandled(event, this.click)) {
@@ -1756,7 +1792,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             return;
         }
 
-        this.collapseClampedSelectionOnClick(event);
+        this.collapseClampedSelectionOnClick(event, wasMouseDownPrevented);
     }
 
     private onDOMCompositionStart(event: CompositionEvent) {
