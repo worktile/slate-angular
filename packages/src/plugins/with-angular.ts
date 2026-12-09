@@ -1,7 +1,16 @@
 import { Editor, Element, Node, Operation, Path, PathRef, Range, Transforms } from 'slate';
 import { ClipboardData, OriginEvent } from '../types/clipboard';
 import { SlateError } from '../types/error';
-import { completeTable, EDITOR_TO_VIRTUAL_SCROLL_SELECTION, isInvalidTable, VIRTUAL_SCROLL_DEFAULT_BLOCK_HEIGHT } from '../utils';
+import {
+    clampSelectionToVisibleRange,
+    completeTable,
+    EDITOR_TO_CLAMPED_SELECTION,
+    EDITOR_TO_VIRTUAL_SCROLL_SELECTION,
+    getPlainTextFromFragment,
+    hasInvisibleNodesInRange,
+    isInvalidTable,
+    VIRTUAL_SCROLL_DEFAULT_BLOCK_HEIGHT
+} from '../utils';
 import { getClipboardData, setClipboardData } from '../utils/clipboard/clipboard';
 import { AngularEditor } from './angular-editor';
 import { Key, NODE_TO_KEY, withDOM } from 'slate-dom';
@@ -20,9 +29,8 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
             return;
         }
 
-        const [start, end] = Range.edges(selection);
+        const [start] = Range.edges(selection);
         const startVoid = Editor.void(e, { at: start.path });
-        const endVoid = Editor.void(e, { at: end.path });
 
         if (Range.isCollapsed(selection) && !startVoid) {
             return;
@@ -30,14 +38,27 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
 
         // Create a fake selection so that we can add a Base64-encoded copy of the
         // fragment to the HTML, to decode on future pastes.
-        let domRange: globalThis.Range | undefined;
+        let domSelection: Range | null = selection;
         if (AngularEditor.isEnabledVirtualScroll(e)) {
             const virtualScrollSelection = EDITOR_TO_VIRTUAL_SCROLL_SELECTION.get(e);
             if (virtualScrollSelection) {
-                domRange = AngularEditor.toDOMRange(e, virtualScrollSelection);
+                domSelection = virtualScrollSelection;
             }
         }
-        domRange = domRange ?? AngularEditor.toDOMRange(e, selection);
+        const clampedRecord = EDITOR_TO_CLAMPED_SELECTION.get(e);
+        if (clampedRecord && Range.equals(clampedRecord.selection, selection)) {
+            domSelection = clampedRecord.domSelection;
+        } else if (domSelection) {
+            domSelection = clampSelectionToVisibleRange(e, domSelection);
+        }
+        if (!domSelection) {
+            return;
+        }
+
+        const [domStart, domEnd] = Range.edges(domSelection);
+        const domStartVoid = Editor.void(e, { at: domStart.path });
+        const domEndVoid = Editor.void(e, { at: domEnd.path });
+        const domRange = AngularEditor.toDOMRange(e, domSelection);
         let contents = domRange.cloneContents();
         let attach = contents.childNodes[0] as HTMLElement;
 
@@ -52,8 +73,8 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
         // COMPAT: If the end node is a void node, we need to move the end of the
         // range from the void node's spacer span, to the end of the void node's
         // content, since the spacer is before void's content in the DOM.
-        if (endVoid) {
-            const [voidNode] = endVoid;
+        if (domEndVoid) {
+            const [voidNode] = domEndVoid;
             const r = domRange.cloneRange();
             const domNode = AngularEditor.toDOMNode(e, voidNode);
             r.setEndAfter(domNode);
@@ -64,7 +85,7 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
         // fragment to the void node's content node instead of the spacer, because
         // attaching it to empty `<div>/<span>` nodes will end up having it erased by
         // most browsers. (2018/04/27)
-        if (startVoid) {
+        if (domStartVoid) {
             attach = contents.querySelector('[data-slate-spacer]')! as HTMLElement;
         }
 
@@ -107,7 +128,9 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
         div.appendChild(attachWrapper);
         div.setAttribute('hidden', 'true');
         contents.ownerDocument.body.appendChild(div);
-        setClipboardData({ text: getPlainText(div), elements: fragment as Element[] }, div, attachWrapper, dataTransfer);
+        const shouldSerializePlainTextFromFragment = !Range.equals(domSelection, selection) || hasInvisibleNodesInRange(e, selection);
+        const plainText = shouldSerializePlainTextFromFragment ? getPlainTextFromFragment(e, fragment) : getPlainText(div);
+        setClipboardData({ text: plainText, elements: fragment as Element[] }, div, attachWrapper, dataTransfer);
         contents.ownerDocument.body.removeChild(div);
     };
 

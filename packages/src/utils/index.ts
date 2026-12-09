@@ -10,3 +10,4 @@ export * from './clipboard';
 export * from './dom';
 export * from './virtual-scroll';
 export * from './number';
+export * from './visible-selection';

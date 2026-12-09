@@ -52,6 +52,8 @@ import { SlatePlaceholder } from '../../types/feature';
 import { ViewType } from '../../types/view';
 import {
     buildHeightsAndAccumulatedHeights,
+    clampSelectionToVisibleRange,
+    EDITOR_TO_CLAMPED_SELECTION,
     EDITOR_TO_VIRTUAL_SCROLL_SELECTION,
     ELEMENT_KEY_TO_HEIGHTS,
     getBusinessTop,
@@ -940,18 +942,18 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         return { visibleStates, visibleChildren, visibleIndics };
     }
 
-    private isSelectionInvisible(selection: Range, visibleStates?: boolean[]) {
-        const anchorIndex = selection.anchor.path[0];
-        const focusIndex = selection.focus.path[0];
-        const anchorElement = this.editor.children[anchorIndex] as Element | undefined;
-        const focusElement = this.editor.children[focusIndex] as Element | undefined;
-        if (!anchorElement || !focusElement) {
-            return true;
+    private resolveRenderedSelection(selection: Selection, visibleStates?: boolean[]): Selection {
+        if (!selection) {
+            return null;
         }
-        if (visibleStates) {
-            return visibleStates[anchorIndex] === false || visibleStates[focusIndex] === false;
+        let resolvedSelection: Selection = selection;
+        if (this.isEnabledVirtualScroll()) {
+            resolvedSelection = this.calculateVirtualScrollSelection(resolvedSelection);
         }
-        return !this.editor.isVisible(anchorElement) || !this.editor.isVisible(focusElement);
+        if (resolvedSelection) {
+            resolvedSelection = clampSelectionToVisibleRange(this.editor, resolvedSelection, visibleStates);
+        }
+        return resolvedSelection;
     }
 
     /**
@@ -963,12 +965,23 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         return !!activeElement && !!editorElement && !editorElement.contains(activeElement) && isTextEditableElement(activeElement);
     }
 
-    toNativeSelection(autoScroll = true) {
+    toNativeSelection(autoScroll = true, visibleStates?: boolean[], precomputedVisibleSelection?: Selection) {
         try {
-            let { selection } = this.editor;
+            const modelSelection = this.editor.selection;
+            let selection: Selection;
+            if (precomputedVisibleSelection !== undefined && !this.isEnabledVirtualScroll()) {
+                selection = precomputedVisibleSelection;
+            } else {
+                selection = this.resolveRenderedSelection(modelSelection, visibleStates);
+            }
 
-            if (this.isEnabledVirtualScroll()) {
-                selection = this.calculateVirtualScrollSelection(selection);
+            if (modelSelection && selection && !Range.equals(modelSelection, selection)) {
+                EDITOR_TO_CLAMPED_SELECTION.set(this.editor, {
+                    selection: modelSelection,
+                    domSelection: selection
+                });
+            } else {
+                EDITOR_TO_CLAMPED_SELECTION.delete(this.editor);
             }
 
             const root = AngularEditor.findDocumentOrShadowRoot(this.editor);
@@ -1139,10 +1152,16 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 }
             }, 0);
         }
-        if (this.editor.selection && this.isSelectionInvisible(this.editor.selection, visibleStates)) {
-            Transforms.deselect(this.editor);
-            return;
+        if (this.editor.selection) {
+            const visibleSelection = clampSelectionToVisibleRange(this.editor, this.editor.selection, visibleStates);
+            if (!visibleSelection) {
+                EDITOR_TO_CLAMPED_SELECTION.delete(this.editor);
+                Transforms.deselect(this.editor);
+                return;
+            }
+            this.toNativeSelection(true, visibleStates, this.isEnabledVirtualScroll() ? undefined : visibleSelection);
         } else {
+            EDITOR_TO_CLAMPED_SELECTION.delete(this.editor);
             this.toNativeSelection();
         }
     }
@@ -1403,6 +1422,15 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 // for example, double-click the last cell of the table to select a non-editable DOM
                 const range = AngularEditor.toSlateRange(this.editor, domSelection, { exactMatch: false, suppressThrow: true });
                 if (range) {
+                    const clampedRecord = EDITOR_TO_CLAMPED_SELECTION.get(this.editor);
+                    if (
+                        clampedRecord &&
+                        this.editor.selection &&
+                        Range.equals(this.editor.selection, clampedRecord.selection) &&
+                        Range.equals(range, clampedRecord.domSelection)
+                    ) {
+                        return;
+                    }
                     if (this.editor.selection && Range.equals(range, this.editor.selection) && !hasStringTarget(domSelection)) {
                         if (!isTargetInsideVoid(this.editor, activeElement)) {
                             // force adjust DOMSelection
@@ -1968,6 +1996,14 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
                     if (selection && Range.isCollapsed(selection)) {
                         Transforms.move(editor, { reverse: !isRTL });
+                    } else if (selection) {
+                        const visibleSelection = clampSelectionToVisibleRange(editor, selection);
+                        if (visibleSelection && !Range.equals(visibleSelection, selection)) {
+                            const [start] = Range.edges(visibleSelection);
+                            Transforms.select(editor, start);
+                        } else {
+                            Transforms.collapse(editor, { edge: 'start' });
+                        }
                     } else {
                         Transforms.collapse(editor, { edge: 'start' });
                     }
@@ -1979,6 +2015,14 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                     event.preventDefault();
                     if (selection && Range.isCollapsed(selection)) {
                         Transforms.move(editor, { reverse: isRTL });
+                    } else if (selection) {
+                        const visibleSelection = clampSelectionToVisibleRange(editor, selection);
+                        if (visibleSelection && !Range.equals(visibleSelection, selection)) {
+                            const [, end] = Range.edges(visibleSelection);
+                            Transforms.select(editor, end);
+                        } else {
+                            Transforms.collapse(editor, { edge: 'end' });
+                        }
                     } else {
                         Transforms.collapse(editor, { edge: 'end' });
                     }
