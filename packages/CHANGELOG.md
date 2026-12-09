@@ -1,5 +1,13 @@
 # Changelog
 
+## 22.0.4
+
+### Patch Changes
+
+- [#350](https://github.com/worktile/slate-angular/pull/350) [`b00570d4b0b0da7681124110c2f6181e11ce36e8`](https://github.com/worktile/slate-angular/commit/b00570d4b0b0da7681124110c2f6181e11ce36e8) Thanks [@pubuzhixing8](https://github.com/pubuzhixing8)! - clamp readonly trailing external selections to the last rendered visible and expanded point instead of `Editor.end(editor, [])`, preventing copy errors when trailing collapsed blocks or unexpanded containers exist
+
+- [#351](https://github.com/worktile/slate-angular/pull/351) [`f4e23734936c71638160e29a7710c55be6158bd7`](https://github.com/worktile/slate-angular/commit/f4e23734936c71638160e29a7710c55be6158bd7) Thanks [@pubuzhixing8](https://github.com/pubuzhixing8)! - preserve expanded model selections whose endpoints land on invisible or unexpanded nodes while clamping only the rendered DOM selection and clipboard DOM range, preventing select-all deselection and ensuring full copy/cut/delete coverage across collapsed trailing blocks
+
 ## 22.0.3
 
 ### Patch Changes
