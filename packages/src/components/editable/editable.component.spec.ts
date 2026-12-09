@@ -961,6 +961,7 @@ describe('Editable Component', () => {
 
             // Right-click should NOT cancel clamped selectAll
             const emptyLineTextEl = document.querySelector('[editable-text]')!;
+            emptyLineTextEl.dispatchEvent(new MouseEvent('mousedown', { button: 2, bubbles: true, cancelable: true }));
             emptyLineTextEl.dispatchEvent(new MouseEvent('click', { button: 2, detail: 1, bubbles: true, cancelable: true }));
             fixture.detectChanges();
             flush();
@@ -970,6 +971,7 @@ describe('Editable Component', () => {
             });
 
             // Left-click on the empty line cancels selectAll even though the DOM caret did not move
+            emptyLineTextEl.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
             emptyLineTextEl.dispatchEvent(new MouseEvent('click', { button: 0, detail: 1, bubbles: true, cancelable: true }));
             fixture.detectChanges();
             flush();
