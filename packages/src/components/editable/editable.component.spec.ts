@@ -927,5 +927,76 @@ describe('Editable Component', () => {
                 focus: { path: [1, 0], offset: 'Tail heading'.length }
             });
         }));
+
+        it('should cancel clamped selectAll when clicking the only visible empty line without moving the DOM caret, preventing Backspace from deleting hidden blocks', fakeAsync(() => {
+            component.editor.getAllVisibleStates = () => [true, false, false];
+            renderValue([
+                { type: 'paragraph', children: [{ text: '' }] },
+                { type: 'paragraph', children: [{ text: 'Collapsed body 1' }] },
+                { type: 'paragraph', children: [{ text: 'Collapsed body 2' }] }
+            ]);
+
+            AngularEditor.focus(component.editor);
+            component.editor.selectAll();
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+
+            // Model selection covers all blocks, while rendered DOM selection is collapsed on the empty line
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [0, 0], offset: 0 },
+                focus: { path: [2, 0], offset: 'Collapsed body 2'.length }
+            });
+            const domSelection = window.getSelection()!;
+            expect(domSelection.isCollapsed).toBeTrue();
+
+            // Passive selectionchange from setBaseAndExtent still preserves full model selection
+            dispatchFakeEvent(document, 'selectionchange');
+            fixture.detectChanges();
+            flush();
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [0, 0], offset: 0 },
+                focus: { path: [2, 0], offset: 'Collapsed body 2'.length }
+            });
+
+            // Right-click should NOT cancel clamped selectAll
+            const emptyLineTextEl = document.querySelector('[editable-text]')!;
+            emptyLineTextEl.dispatchEvent(new MouseEvent('click', { button: 2, detail: 1, bubbles: true, cancelable: true }));
+            fixture.detectChanges();
+            flush();
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [0, 0], offset: 0 },
+                focus: { path: [2, 0], offset: 'Collapsed body 2'.length }
+            });
+
+            // Left-click on the empty line cancels selectAll even though the DOM caret did not move
+            emptyLineTextEl.dispatchEvent(new MouseEvent('click', { button: 0, detail: 1, bubbles: true, cancelable: true }));
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [0, 0], offset: 0 },
+                focus: { path: [0, 0], offset: 0 }
+            });
+
+            // Pressing Backspace now does NOT delete the hidden blocks
+            const editableEl = AngularEditor.toDOMNode(component.editor, component.editor);
+            editableEl.dispatchEvent(
+                new KeyboardEvent('keydown', {
+                    key: 'Backspace',
+                    keyCode: 8,
+                    which: 8,
+                    bubbles: true,
+                    cancelable: true
+                })
+            );
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+
+            expect(component.editor.children.length).toBe(3);
+            expect((component.editor.children[1] as any).children[0].text).toBe('Collapsed body 1');
+            expect((component.editor.children[2] as any).children[0].text).toBe('Collapsed body 2');
+        }));
     });
 });

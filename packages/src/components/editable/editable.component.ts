@@ -1682,47 +1682,81 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         IS_FOCUSED.delete(this.editor);
     }
 
-    private onDOMClick(event: MouseEvent) {
-        if (
-            !this.readonly &&
-            AngularEditor.hasTarget(this.editor, event.target) &&
-            !this.isDOMEventHandled(event, this.click) &&
-            isDOMNode(event.target)
-        ) {
-            const node = AngularEditor.toSlateNode(this.editor, event.target);
-            const path = AngularEditor.findPath(this.editor, node);
-            const start = Editor.start(this.editor, path);
-            const end = Editor.end(this.editor, path);
-
-            const startVoid = Editor.void(this.editor, { at: start });
-            const endVoid = Editor.void(this.editor, { at: end });
-
-            if (event.detail === TRIPLE_CLICK && path.length >= 1) {
-                let blockPath = path;
-                if (!(Element.isElement(node) && Editor.isBlock(this.editor, node))) {
-                    const block = Editor.above(this.editor, {
-                        match: n => Element.isElement(n) && Editor.isBlock(this.editor, n),
-                        at: path
-                    });
-
-                    blockPath = block?.[1] ?? path.slice(0, 1);
-                }
-
-                const range = Editor.range(this.editor, blockPath);
-                Transforms.select(this.editor, range);
-                return;
-            }
-
-            if (
-                startVoid &&
-                endVoid &&
-                Path.equals(startVoid[1], endVoid[1]) &&
-                !(AngularEditor.isBlockCardLeftCursor(this.editor) || AngularEditor.isBlockCardRightCursor(this.editor))
-            ) {
-                const range = Editor.range(this.editor, start);
-                Transforms.select(this.editor, range);
-            }
+    private collapseClampedSelectionOnClick(event: MouseEvent) {
+        if (event.button !== 0 || event.shiftKey || event.detail >= TRIPLE_CLICK) {
+            return;
         }
+        const clampedRecord = EDITOR_TO_CLAMPED_SELECTION.get(this.editor);
+        if (!clampedRecord || !this.editor.selection || !Range.equals(this.editor.selection, clampedRecord.selection)) {
+            return;
+        }
+        const root = AngularEditor.findDocumentOrShadowRoot(this.editor);
+        const domSelection = (root as Document).getSelection();
+        const editorElement = EDITOR_TO_ELEMENT.get(this.editor);
+        if (
+            !domSelection ||
+            !domSelection.isCollapsed ||
+            !editorElement ||
+            !editorElement.contains(domSelection.anchorNode) ||
+            !editorElement.contains(domSelection.focusNode)
+        ) {
+            return;
+        }
+        const range = AngularEditor.toSlateRange(this.editor, domSelection, { exactMatch: false, suppressThrow: true });
+        if (range && Range.isCollapsed(range)) {
+            EDITOR_TO_CLAMPED_SELECTION.delete(this.editor);
+            Transforms.select(this.editor, range);
+        }
+    }
+
+    private onDOMClick(event: MouseEvent) {
+        if (!AngularEditor.hasTarget(this.editor, event.target) || !isDOMNode(event.target)) {
+            return;
+        }
+        if (this.readonly) {
+            this.collapseClampedSelectionOnClick(event);
+            return;
+        }
+        if (this.isDOMEventHandled(event, this.click)) {
+            return;
+        }
+
+        const node = AngularEditor.toSlateNode(this.editor, event.target);
+        const path = AngularEditor.findPath(this.editor, node);
+        const start = Editor.start(this.editor, path);
+        const end = Editor.end(this.editor, path);
+
+        const startVoid = Editor.void(this.editor, { at: start });
+        const endVoid = Editor.void(this.editor, { at: end });
+
+        if (event.detail === TRIPLE_CLICK && path.length >= 1) {
+            let blockPath = path;
+            if (!(Element.isElement(node) && Editor.isBlock(this.editor, node))) {
+                const block = Editor.above(this.editor, {
+                    match: n => Element.isElement(n) && Editor.isBlock(this.editor, n),
+                    at: path
+                });
+
+                blockPath = block?.[1] ?? path.slice(0, 1);
+            }
+
+            const range = Editor.range(this.editor, blockPath);
+            Transforms.select(this.editor, range);
+            return;
+        }
+
+        if (
+            startVoid &&
+            endVoid &&
+            Path.equals(startVoid[1], endVoid[1]) &&
+            !(AngularEditor.isBlockCardLeftCursor(this.editor) || AngularEditor.isBlockCardRightCursor(this.editor))
+        ) {
+            const range = Editor.range(this.editor, start);
+            Transforms.select(this.editor, range);
+            return;
+        }
+
+        this.collapseClampedSelectionOnClick(event);
     }
 
     private onDOMCompositionStart(event: CompositionEvent) {
