@@ -1,8 +1,8 @@
 import { ComponentFixture, fakeAsync, flush, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { AngularEditor } from 'slate-angular';
+import { AngularEditor, getClipboardFromHTMLText } from 'slate-angular';
 import { AdvancedEditableComponent, configureBasicEditableTestingModule, dispatchFakeEvent } from '../../testing';
-import { Editor, Transforms } from 'slate';
+import { Editor, Range, Transforms } from 'slate';
 
 describe('Editable Component', () => {
     let component: AdvancedEditableComponent;
@@ -582,6 +582,489 @@ describe('Editable Component', () => {
             expect(component.editor.selection).toBeNull();
             expect(event.defaultPrevented).toBeFalse();
             expect(setFragmentDataSpy).not.toHaveBeenCalled();
+        }));
+    });
+
+    describe('expanded selection across invisible and unexpanded blocks', () => {
+        const renderValue = (value: any) => {
+            component.readonly = false;
+            component.value = value;
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+        };
+
+        const dispatchClipboardEvent = (type: 'copy' | 'cut', target: EventTarget) => {
+            const clipboardData = new DataTransfer();
+            const event = new Event(type, { bubbles: true, cancelable: true }) as ClipboardEvent;
+            Object.defineProperty(event, 'clipboardData', { value: clipboardData });
+            target.dispatchEvent(event);
+            return { event, clipboardData };
+        };
+
+        afterEach(() => {
+            window.getSelection()?.removeAllRanges();
+        });
+
+        it('should preserve full model selection on selectAll when trailing blocks are invisible, clamp DOM selection, resist selectionchange overwrite, and copy/delete all content', fakeAsync(() => {
+            spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({} as any);
+            component.editor.getAllVisibleStates = () => [true, true, false];
+            renderValue([
+                { type: 'paragraph', children: [{ text: 'First paragraph' }] },
+                { type: 'paragraph', children: [{ text: 'Tail heading' }] },
+                { type: 'paragraph', children: [{ text: 'Hidden trailing content' }] }
+            ]);
+
+            AngularEditor.focus(component.editor);
+            component.editor.selectAll();
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+
+            // Model selection remains full document range including the hidden trailing block
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [0, 0], offset: 0 },
+                focus: { path: [2, 0], offset: 'Hidden trailing content'.length }
+            });
+
+            // Native DOM selection is clamped to the last visible block
+            const domSelection = window.getSelection()!;
+            const domSlateRange = AngularEditor.toSlateRange(component.editor, domSelection, {
+                exactMatch: false,
+                suppressThrow: true
+            });
+            expect(domSlateRange).toEqual({
+                anchor: { path: [0, 0], offset: 0 },
+                focus: { path: [1, 0], offset: 'Tail heading'.length }
+            });
+
+            // Delayed selectionchange reflecting the clamped DOM selection must NOT overwrite model selection
+            dispatchFakeEvent(document, 'selectionchange');
+            fixture.detectChanges();
+            flush();
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [0, 0], offset: 0 },
+                focus: { path: [2, 0], offset: 'Hidden trailing content'.length }
+            });
+
+            // Copy must succeed without throwing and include hidden trailing block in both fragment and plain text
+            const editableEl = AngularEditor.toDOMNode(component.editor, component.editor);
+            let event!: ClipboardEvent;
+            let clipboardData!: DataTransfer;
+            expect(() => {
+                ({ event, clipboardData } = dispatchClipboardEvent('copy', editableEl));
+            }).not.toThrow();
+            expect(event.defaultPrevented).toBeTrue();
+            expect(clipboardData.getData('text/plain')).toBe('First paragraph\nTail heading\nHidden trailing content');
+            const copied = getClipboardFromHTMLText(clipboardData.getData('text/html'));
+            expect(copied?.elements?.length).toBe(3);
+            expect(copied?.elements?.[2]).toEqual({
+                type: 'paragraph',
+                children: [{ text: 'Hidden trailing content' }]
+            } as any);
+
+            // Deleting the selection removes all blocks including hidden trailing content
+            Editor.deleteFragment(component.editor);
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+            expect(component.editor.children).toEqual([{ type: 'paragraph', children: [{ text: '' }] } as any]);
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [0, 0], offset: 0 },
+                focus: { path: [0, 0], offset: 0 }
+            });
+        }));
+
+        it('should update model selection normally when user changes DOM selection after clamped selectAll', fakeAsync(() => {
+            component.editor.getAllVisibleStates = () => [true, true, false];
+            renderValue([
+                { type: 'paragraph', children: [{ text: 'First' }] },
+                { type: 'paragraph', children: [{ text: 'Second' }] },
+                { type: 'paragraph', children: [{ text: 'Hidden' }] }
+            ]);
+
+            AngularEditor.focus(component.editor);
+            component.editor.selectAll();
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+
+            // User clicks inside first paragraph
+            const firstTextNode = document.querySelectorAll('[editable-text]')[0].firstChild!;
+            const domSelection = window.getSelection()!;
+            const range = document.createRange();
+            range.setStart(firstTextNode, 2);
+            range.setEnd(firstTextNode, 2);
+            domSelection.removeAllRanges();
+            domSelection.addRange(range);
+            dispatchFakeEvent(document, 'selectionchange');
+            fixture.detectChanges();
+            flush();
+
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [0, 0], offset: 2 },
+                focus: { path: [0, 0], offset: 2 }
+            });
+        }));
+
+        it('should preserve full selection for single visible heading with all trailing blocks hidden and support cut', fakeAsync(() => {
+            spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({} as any);
+            component.editor.getAllVisibleStates = () => [true, false, false];
+            renderValue([
+                { type: 'paragraph', children: [{ text: 'Only Visible H1' }] },
+                { type: 'paragraph', children: [{ text: 'Hidden 1' }] },
+                { type: 'paragraph', children: [{ text: 'Hidden 2' }] }
+            ]);
+
+            AngularEditor.focus(component.editor);
+            component.editor.selectAll();
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [0, 0], offset: 0 },
+                focus: { path: [2, 0], offset: 'Hidden 2'.length }
+            });
+
+            const editableEl = AngularEditor.toDOMNode(component.editor, component.editor);
+            const { clipboardData } = dispatchClipboardEvent('cut', editableEl);
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+
+            const copied = getClipboardFromHTMLText(clipboardData.getData('text/html'));
+            expect(copied?.elements?.length).toBe(3);
+            expect(clipboardData.getData('text/plain')).toBe('Only Visible H1\nHidden 1\nHidden 2');
+            expect(component.editor.children).toEqual([{ type: 'paragraph', children: [{ text: '' }] } as any]);
+        }));
+
+        it('should preserve backward expanded selection direction and middle-visible clamping', fakeAsync(() => {
+            component.editor.getAllVisibleStates = () => [false, true, false];
+            renderValue([
+                { type: 'paragraph', children: [{ text: 'Hidden start' }] },
+                { type: 'paragraph', children: [{ text: 'Visible middle' }] },
+                { type: 'paragraph', children: [{ text: 'Hidden end' }] }
+            ]);
+
+            AngularEditor.focus(component.editor);
+            Transforms.select(component.editor, {
+                anchor: { path: [2, 0], offset: 'Hidden end'.length },
+                focus: { path: [0, 0], offset: 0 }
+            });
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [2, 0], offset: 'Hidden end'.length },
+                focus: { path: [0, 0], offset: 0 }
+            });
+
+            const domSelection = window.getSelection()!;
+            const domSlateRange = AngularEditor.toSlateRange(component.editor, domSelection, {
+                exactMatch: false,
+                suppressThrow: true
+            });
+            expect(domSlateRange).toEqual({
+                anchor: { path: [1, 0], offset: 'Visible middle'.length },
+                focus: { path: [1, 0], offset: 0 }
+            });
+            expect(Range.isBackward(domSlateRange!)).toBeTrue();
+        }));
+
+        it('should clamp DOM selection and copy complete content when trailing container has unexpanded children', fakeAsync(() => {
+            spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({} as any);
+            component.editor.isExpanded = (element: any) => element.type !== 'toggle-list-item';
+            renderValue([
+                { type: 'paragraph', children: [{ text: 'Intro' }] },
+                {
+                    type: 'toggle-list',
+                    children: [
+                        { type: 'paragraph', children: [{ text: 'Toggle title' }] },
+                        {
+                            type: 'toggle-list-item',
+                            children: [{ type: 'paragraph', children: [{ text: 'Hidden toggle body' }] }]
+                        }
+                    ]
+                }
+            ]);
+
+            AngularEditor.focus(component.editor);
+            component.editor.selectAll();
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [0, 0], offset: 0 },
+                focus: { path: [1, 1, 0, 0], offset: 'Hidden toggle body'.length }
+            });
+
+            const domSelection = window.getSelection()!;
+            const domSlateRange = AngularEditor.toSlateRange(component.editor, domSelection, {
+                exactMatch: false,
+                suppressThrow: true
+            });
+            expect(domSlateRange).toEqual({
+                anchor: { path: [0, 0], offset: 0 },
+                focus: { path: [1, 0, 0], offset: 'Toggle title'.length }
+            });
+
+            const editableEl = AngularEditor.toDOMNode(component.editor, component.editor);
+            let clipboardData!: DataTransfer;
+            expect(() => {
+                ({ clipboardData } = dispatchClipboardEvent('copy', editableEl));
+            }).not.toThrow();
+            expect(clipboardData.getData('text/plain')).toBe('Intro\nToggle title\nHidden toggle body');
+            const copied = getClipboardFromHTMLText(clipboardData.getData('text/html'));
+            expect(copied?.elements?.length).toBe(2);
+            expect(JSON.stringify(copied?.elements)).toContain('Hidden toggle body');
+        }));
+
+        it('should not throw on copy when trailing invisible block is a void element', fakeAsync(() => {
+            spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({} as any);
+            const originalIsVoid = component.editor.isVoid;
+            component.editor.isVoid = (element: any) => element.type === 'image' || originalIsVoid(element);
+            component.editor.getAllVisibleStates = () => [true, false];
+            renderValue([
+                { type: 'paragraph', children: [{ text: 'Visible heading' }] },
+                { type: 'image', children: [{ text: '' }] }
+            ]);
+
+            AngularEditor.focus(component.editor);
+            component.editor.selectAll();
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [0, 0], offset: 0 },
+                focus: { path: [1, 0], offset: 0 }
+            });
+
+            const editableEl = AngularEditor.toDOMNode(component.editor, component.editor);
+            let clipboardData!: DataTransfer;
+            expect(() => {
+                ({ clipboardData } = dispatchClipboardEvent('copy', editableEl));
+            }).not.toThrow();
+            const copied = getClipboardFromHTMLText(clipboardData.getData('text/html'));
+            expect(copied?.elements?.length).toBe(2);
+            expect((copied?.elements?.[1] as any)?.type).toBe('image');
+        }));
+
+        it('should deselect when an expanded selection lies entirely within invisible blocks or a collapsed cursor lands in an unexpanded child', fakeAsync(() => {
+            component.editor.getAllVisibleStates = () => [true, false, false];
+            renderValue([
+                { type: 'paragraph', children: [{ text: 'Visible' }] },
+                { type: 'paragraph', children: [{ text: 'Hidden 1' }] },
+                { type: 'paragraph', children: [{ text: 'Hidden 2' }] }
+            ]);
+
+            Transforms.select(component.editor, {
+                anchor: { path: [1, 0], offset: 0 },
+                focus: { path: [2, 0], offset: 'Hidden 2'.length }
+            });
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+            expect(component.editor.selection).toBeNull();
+
+            component.editor.getAllVisibleStates = () => [true];
+            component.editor.isExpanded = (element: any) => element.type !== 'toggle-list-item';
+            renderValue([
+                {
+                    type: 'toggle-list',
+                    children: [
+                        { type: 'paragraph', children: [{ text: 'Toggle title' }] },
+                        {
+                            type: 'toggle-list-item',
+                            children: [{ type: 'paragraph', children: [{ text: 'Hidden body' }] }]
+                        }
+                    ]
+                }
+            ]);
+
+            Transforms.select(component.editor, {
+                anchor: { path: [0, 1, 0, 0], offset: 0 },
+                focus: { path: [0, 1, 0, 0], offset: 0 }
+            });
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+            expect(component.editor.selection).toBeNull();
+        }));
+
+        it('should collapse to the last visible point when pressing ArrowRight after selectAll with hidden trailing blocks', fakeAsync(() => {
+            component.editor.getAllVisibleStates = () => [true, true, false];
+            renderValue([
+                { type: 'paragraph', children: [{ text: 'First' }] },
+                { type: 'paragraph', children: [{ text: 'Tail heading' }] },
+                { type: 'paragraph', children: [{ text: 'Hidden' }] }
+            ]);
+
+            AngularEditor.focus(component.editor);
+            component.editor.selectAll();
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+
+            const editableEl = AngularEditor.toDOMNode(component.editor, component.editor);
+            const keydownEvent = new KeyboardEvent('keydown', {
+                key: 'ArrowRight',
+                keyCode: 39,
+                which: 39,
+                bubbles: true,
+                cancelable: true
+            });
+            editableEl.dispatchEvent(keydownEvent);
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [1, 0], offset: 'Tail heading'.length },
+                focus: { path: [1, 0], offset: 'Tail heading'.length }
+            });
+        }));
+
+        it('should cancel clamped selectAll when clicking the only visible empty line without moving the DOM caret, preventing Backspace from deleting hidden blocks', fakeAsync(() => {
+            component.editor.getAllVisibleStates = () => [true, false, false];
+            renderValue([
+                { type: 'paragraph', children: [{ text: '' }] },
+                { type: 'paragraph', children: [{ text: 'Collapsed body 1' }] },
+                { type: 'paragraph', children: [{ text: 'Collapsed body 2' }] }
+            ]);
+
+            AngularEditor.focus(component.editor);
+            component.editor.selectAll();
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+
+            // Model selection covers all blocks, while rendered DOM selection is collapsed on the empty line
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [0, 0], offset: 0 },
+                focus: { path: [2, 0], offset: 'Collapsed body 2'.length }
+            });
+            const domSelection = window.getSelection()!;
+            expect(domSelection.isCollapsed).toBeTrue();
+
+            // Passive selectionchange from setBaseAndExtent still preserves full model selection
+            dispatchFakeEvent(document, 'selectionchange');
+            fixture.detectChanges();
+            flush();
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [0, 0], offset: 0 },
+                focus: { path: [2, 0], offset: 'Collapsed body 2'.length }
+            });
+
+            // Right-click should NOT cancel clamped selectAll
+            const emptyLineTextEl = document.querySelector('[editable-text]')!;
+            emptyLineTextEl.dispatchEvent(new MouseEvent('mousedown', { button: 2, bubbles: true, cancelable: true }));
+            emptyLineTextEl.dispatchEvent(new MouseEvent('click', { button: 2, detail: 1, bubbles: true, cancelable: true }));
+            fixture.detectChanges();
+            flush();
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [0, 0], offset: 0 },
+                focus: { path: [2, 0], offset: 'Collapsed body 2'.length }
+            });
+
+            // Left-click on the empty line cancels selectAll even though the DOM caret did not move
+            emptyLineTextEl.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+            emptyLineTextEl.dispatchEvent(new MouseEvent('click', { button: 0, detail: 1, bubbles: true, cancelable: true }));
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [0, 0], offset: 0 },
+                focus: { path: [0, 0], offset: 0 }
+            });
+
+            // Pressing Backspace now does NOT delete the hidden blocks
+            const editableEl = AngularEditor.toDOMNode(component.editor, component.editor);
+            editableEl.dispatchEvent(
+                new KeyboardEvent('keydown', {
+                    key: 'Backspace',
+                    keyCode: 8,
+                    which: 8,
+                    bubbles: true,
+                    cancelable: true
+                })
+            );
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+
+            expect(component.editor.children.length).toBe(3);
+            expect((component.editor.children[1] as any).children[0].text).toBe('Collapsed body 1');
+            expect((component.editor.children[2] as any).children[0].text).toBe('Collapsed body 2');
+        }));
+
+        it('should preserve clamped selectAll when clicking an embedded button or mousedown-prevented control inside the editor', fakeAsync(() => {
+            component.editor.getAllVisibleStates = () => [true, false];
+            renderValue([
+                { type: 'paragraph', children: [{ text: '' }] },
+                { type: 'paragraph', children: [{ text: 'Collapsed body' }] }
+            ]);
+
+            AngularEditor.focus(component.editor);
+            component.editor.selectAll();
+            fixture.detectChanges();
+            flush();
+            fixture.detectChanges();
+
+            const fullSelection = {
+                anchor: { path: [0, 0], offset: 0 },
+                focus: { path: [1, 0], offset: 'Collapsed body'.length }
+            };
+            expect(component.editor.selection).toEqual(fullSelection);
+
+            const blockEl = AngularEditor.toDOMNode(component.editor, component.editor.children[0]);
+
+            // Case 1: contenteditable="false" button inside the editor (even if mousedown stops propagation)
+            const nonEditableBtn = document.createElement('button');
+            nonEditableBtn.setAttribute('contenteditable', 'false');
+            nonEditableBtn.textContent = 'Action';
+            nonEditableBtn.addEventListener('mousedown', e => {
+                e.preventDefault();
+                e.stopPropagation();
+            });
+            blockEl.appendChild(nonEditableBtn);
+
+            nonEditableBtn.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+            nonEditableBtn.dispatchEvent(new MouseEvent('click', { button: 0, detail: 1, bubbles: true, cancelable: true }));
+            fixture.detectChanges();
+            flush();
+            expect(component.editor.selection).toEqual(fullSelection);
+
+            // Case 2: custom div control inside editor that calls mousedown.preventDefault() to keep selection
+            const customControl = document.createElement('div');
+            customControl.textContent = 'Toolbar icon';
+            customControl.addEventListener('mousedown', e => {
+                e.preventDefault();
+            });
+            blockEl.appendChild(customControl);
+
+            customControl.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+            customControl.dispatchEvent(new MouseEvent('click', { button: 0, detail: 1, bubbles: true, cancelable: true }));
+            fixture.detectChanges();
+            flush();
+            expect(component.editor.selection).toEqual(fullSelection);
+
+            nonEditableBtn.remove();
+            customControl.remove();
+
+            // Subsequent normal left-click on the empty line still cancels selectAll
+            const emptyLineTextEl = document.querySelector('[editable-text]')!;
+            emptyLineTextEl.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+            emptyLineTextEl.dispatchEvent(new MouseEvent('click', { button: 0, detail: 1, bubbles: true, cancelable: true }));
+            fixture.detectChanges();
+            flush();
+            expect(component.editor.selection).toEqual({
+                anchor: { path: [0, 0], offset: 0 },
+                focus: { path: [0, 0], offset: 0 }
+            });
         }));
     });
 });

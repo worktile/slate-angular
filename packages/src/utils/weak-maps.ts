@@ -1,4 +1,4 @@
-import { Node, Editor, Selection } from 'slate';
+import { Node, Editor, Range, Selection } from 'slate';
 import { BaseElementComponent } from '../view/base';
 import { BaseFlavour } from '../view/flavour/base';
 
@@ -13,6 +13,13 @@ export const PLACEHOLDER_SYMBOL = Symbol('placeholder') as unknown as string;
  */
 export const ELEMENT_TO_COMPONENT: WeakMap<Node, BaseElementComponent | BaseFlavour> = new WeakMap();
 
+export interface ClampedDOMSelectionRecord {
+    selection: Range;
+    domSelection: Range;
+}
+
 export const EDITOR_TO_VIRTUAL_SCROLL_SELECTION = new WeakMap<Editor, Selection | null>();
+
+export const EDITOR_TO_CLAMPED_SELECTION = new WeakMap<Editor, ClampedDOMSelectionRecord | null>();
 
 export const EDITOR_TO_AFTER_VIEW_INIT_QUEUE: WeakMap<Editor, (() => void)[]> = new WeakMap();
