@@ -2,7 +2,7 @@ import { ComponentFixture, fakeAsync, flush, TestBed } from '@angular/core/testi
 import { By } from '@angular/platform-browser';
 import { AngularEditor, getClipboardFromHTMLText } from 'slate-angular';
 import { AdvancedEditableComponent, configureBasicEditableTestingModule, dispatchFakeEvent } from '../../testing';
-import { Editor, Range, Transforms } from 'slate';
+import { Editor, Node, Range, Transforms } from 'slate';
 import { IS_FOCUSED } from 'slate-dom';
 
 describe('Editable Component', () => {
@@ -207,7 +207,7 @@ describe('Editable Component', () => {
         Transforms.select(component.editor, { path: [0, 0], offset: 5 });
         editable.isComposing = true;
 
-        const textDom = AngularEditor.toDOMNode(component.editor, component.editor.children[0].children[0] as any) as HTMLElement;
+        const textDom = AngularEditor.toDOMNode(component.editor, Node.get(component.editor, [0, 0])) as HTMLElement;
         const stringEl = textDom.querySelector('[data-slate-string="true"]') as HTMLElement;
         // Simulate browser committing incomplete IME text in the middle.
         stringEl.textContent = 'helloXXworld';
