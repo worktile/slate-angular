@@ -257,20 +257,17 @@ describe('Editable Component', () => {
         const stringEl = textDom.querySelector('[data-slate-string="true"]') as HTMLElement;
         stringEl.textContent = 'helloXXworld';
 
-        // Offline interrupts composition.
         component.readonly = true;
         fixture.detectChanges();
         flush();
         fixture.detectChanges();
         expect(stringEl.textContent).toEqual('hello world');
 
-        // Network recovers before compositionend arrives.
         component.readonly = false;
         fixture.detectChanges();
         flush();
         fixture.detectChanges();
 
-        // Browser may commit incomplete IME text again when compositionend finally fires.
         const textDomAfterReconnect = AngularEditor.toDOMNode(component.editor, SlateNode.get(component.editor, [0, 0])) as HTMLElement;
         const stringElAfterReconnect = textDomAfterReconnect.querySelector('[data-slate-string="true"]') as HTMLElement;
         stringElAfterReconnect.textContent = 'helloXXworld';

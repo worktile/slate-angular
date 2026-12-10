@@ -122,12 +122,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     private destroy$ = new Subject();
 
     isComposing = false;
-    /**
-     * Set when IME composition is interrupted (offline/readonly/remote render) before compositionend.
-     * compositionend must discard browser-committed text instead of inserting it into Slate.
-     */
     private compositionAborted = false;
-    /** Path of the text node where composition was aborted; used to restore DOM when model is unchanged. */
     private abortedCompositionPath: Path | null = null;
     private abortedCompositionRestoreTimer: ReturnType<typeof setTimeout> | null = null;
     private forceRenderCompositionTimer: ReturnType<typeof setTimeout> | null = null;
@@ -298,8 +293,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         const readonlyChange = simpleChanges['readonly'];
         if (readonlyChange) {
             IS_READ_ONLY.set(this.editor, this.readonly);
-            // Offline flips the editor to readonly and may interrupt IME without compositionend/blur;
-            // abort composing and clear focus so reconnect can accept input and programmatic focus again.
             if (this.readonly) {
                 this.abortComposition();
                 IS_FOCUSED.delete(this.editor);
@@ -308,8 +301,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             if (this.abortedCompositionPath) {
                 this.restoreAbortedCompositionDom();
             }
-            // Entering readonly: keep Slate selection (expanded ranges) and do not re-derive IS_FOCUSED from DOM.
-            // contenteditable removal often clears/stales DOM selection; DOM→Slate sync would deselect and may set focus again.
+            // Readonly: DOM selection is cleared, don't sync it back.
             if (!this.readonly) {
                 this.toSlateSelection();
             }
@@ -330,10 +322,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         }
     }
 
-    /**
-     * Browser may leave incomplete IME characters in the middle of a text DOM node.
-     * forceRender/render won't rewrite them when Slate text is unchanged (memoized), so reset DOM from model.
-     */
     private restoreAbortedCompositionDom(fallbackPath?: Path | null) {
         const path = this.abortedCompositionPath ?? fallbackPath ?? null;
         if (!path) {
@@ -346,15 +334,9 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             }
             const textDom = AngularEditor.toDOMNode(this.editor, node);
             restoreStringDomsToText(textDom, node.text);
-        } catch {
-            // Path may be invalid after remote sync; ignore.
-        }
+        } catch {}
     }
 
-    /**
-     * Locate the text node holding the leftover composition text: recorded aborted path, then the event target range,
-     * then the DOM selection.
-     */
     private resolveAbortedCompositionPath(event: { getTargetRanges?: () => DOMStaticRange[] }): Path | null {
         if (this.abortedCompositionPath) {
             return this.abortedCompositionPath;
@@ -365,9 +347,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             if (targetRange) {
                 candidates.push(targetRange);
             }
-        } catch {
-            // getTargetRanges may be unsupported; fall through to DOM selection.
-        }
+        } catch {}
         const root = AngularEditor.findDocumentOrShadowRoot(this.editor);
         const domSelection = (root as Document).getSelection();
         if (domSelection && domSelection.rangeCount > 0) {
@@ -379,17 +359,12 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 if (range) {
                     return range.anchor.path;
                 }
-            } catch {
-                // Try next candidate.
-            }
+            } catch {}
         }
         return this.editor.selection?.anchor.path ?? null;
     }
 
-    /**
-     * Safari may mutate the DOM after beforeinput is dispatched, and may follow with insertFromComposition,
-     * so restore on the next macrotask, after those DOM updates.
-     */
+    /** Restore on the next macrotask: Safari may mutate the DOM after beforeinput. */
     private scheduleAbortedCompositionDomRestore(path: Path | null) {
         if (this.abortedCompositionRestoreTimer != null) {
             clearTimeout(this.abortedCompositionRestoreTimer);
@@ -397,7 +372,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         this.abortedCompositionRestoreTimer = setTimeout(() => {
             this.abortedCompositionRestoreTimer = null;
             this.restoreAbortedCompositionDom(path);
-            // Safari may not fire compositionend after deleteCompositionText.
             this.clearAbortedComposition();
         }, 0);
     }
@@ -1518,7 +1492,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
                 if (activeElement === el) {
                     this.latestElement = activeElement;
-                    // Readonly intentionally clears focus (e.g. offline); do not restore it from a lingering activeElement.
                     if (!this.readonly) {
                         IS_FOCUSED.set(this.editor, true);
                     }
@@ -1527,7 +1500,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 }
 
                 if (!domSelection) {
-                    // Readonly may leave Slate selection intact after DOM selection is cleared.
                     if (this.readonly && this.editor.selection) {
                         return;
                     }
@@ -1547,7 +1519,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                         }
                         return;
                     }
-                    // Readonly: keep Slate selection when the DOM selection leaves the editor.
                     if (this.readonly && this.editor.selection) {
                         return;
                     }
@@ -1785,8 +1756,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMBlur(event: FocusEvent) {
-        // Switching to readonly (e.g. offline) removes contenteditable and often fires blur after
-        // composition is interrupted; still abort composing and clear focus so reconnect can focus again.
         if (this.readonly) {
             this.abortComposition();
             IS_FOCUSED.delete(this.editor);
@@ -1926,7 +1895,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMCompositionEnd(event: CompositionEvent) {
-        // Interrupted composition: drop browser-committed leftover text instead of inserting it.
         if (this.compositionAborted) {
             if (event.data) {
                 preventInsertFromComposition(event, this.editor);
@@ -2545,11 +2513,7 @@ const preventInsertFromComposition = (event: Event, editor: AngularEditor) => {
     }
 };
 
-/**
- * Reset slate string DOM nodes under a text element to the model text.
- * Needed when IME mutated DOM in the middle of a node and memoized render skips updates.
- * Only handles a single undecorated string leaf; multi-leaf decorate boundaries must not be rewritten here.
- */
+/** Only rewrites a single undecorated string leaf; skips multi-leaf decorate. */
 const restoreStringDomsToText = (textDom: HTMLElement, text: string) => {
     const stringEls = Array.from(textDom.querySelectorAll<HTMLElement>('[data-slate-string="true"]')).filter(
         el => !el.hasAttribute('data-slate-zero-width')
