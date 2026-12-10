@@ -129,9 +129,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     private compositionAborted = false;
     /** Path of the text node where composition was aborted; used to restore DOM when model is unchanged. */
     private abortedCompositionPath: Path | null = null;
-    /** Pending Safari/macrotask restore after interrupted composition; cleared on destroy. */
     private abortedCompositionRestoreTimer: ReturnType<typeof setTimeout> | null = null;
-    /** Pending forceRender composition-repair timer; cleared on destroy. */
     private forceRenderCompositionTimer: ReturnType<typeof setTimeout> | null = null;
     isDraggingInternally = false;
     isUpdatingSelection = false;
@@ -307,7 +305,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 IS_FOCUSED.delete(this.editor);
             }
             this.render();
-            // Only restore when composition was aborted; avoid touching decorate leaves on normal readonly toggles.
             if (this.abortedCompositionPath) {
                 this.restoreAbortedCompositionDom();
             }
@@ -319,10 +316,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         }
     }
 
-    /**
-     * Mark in-flight IME as aborted and normalize selection.
-     * Incomplete composition characters must not be committed to Slate on the later compositionend.
-     */
     private abortComposition() {
         if (!this.isComposing) {
             return;
@@ -340,7 +333,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     /**
      * Browser may leave incomplete IME characters in the middle of a text DOM node.
      * forceRender/render won't rewrite them when Slate text is unchanged (memoized), so reset DOM from model.
-     * Keep abortedCompositionPath until compositionAborted is cleared so delayed compositionend can restore again.
      */
     private restoreAbortedCompositionDom(fallbackPath?: Path | null) {
         const path = this.abortedCompositionPath ?? fallbackPath ?? null;
@@ -360,7 +352,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     /**
-     * Safari ends an interrupted composition with beforeinput `deleteCompositionText` (often without compositionend).
      * Locate the text node holding the leftover composition text: recorded aborted path, then the event target range,
      * then the DOM selection.
      */
@@ -406,8 +397,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         this.abortedCompositionRestoreTimer = setTimeout(() => {
             this.abortedCompositionRestoreTimer = null;
             this.restoreAbortedCompositionDom(path);
-            // Safari often never fires compositionend after deleteCompositionText; clear here so the
-            // next insertFromComposition is not treated as an aborted leftover.
+            // Safari may not fire compositionend after deleteCompositionText.
             this.clearAbortedComposition();
         }, 0);
     }
@@ -1255,11 +1245,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             // At this time, the following matching conditions are met, assign isComposing to false, and the status is wrong
             // this time condition is true and isComposing is assigned false
             // Therefore, need to wait for the composition input text to be rendered before performing condition matching
-            // Offline/reconnect or remote updates may clear selection and tear down the composing DOM before
-            // compositionend fires; never read selection.anchor without a null check.
-            // Only clear isComposing here — do not mark compositionAborted. Offline/readonly already
-            // calls abortComposition(); marking aborted on empty selection or DOM lookup failure can
-            // make a later legitimate compositionend drop real input.
             if (!this.editor.selection?.anchor) {
                 this.isComposing = false;
             } else {
@@ -1290,8 +1275,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                             }
                             textContent += text;
                         });
-                        // DOM already matches model: composition was torn down without leftover IME text.
-                        // Only clear the flag; do not mark aborted or a later compositionend may drop real input.
                         if (Node.string(textNode).endsWith(textContent)) {
                             this.isComposing = false;
                         }
@@ -1564,8 +1547,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                         }
                         return;
                     }
-                    // Preserve Slate selection when readonly DOM selection leaves the editor as a side effect
-                    // of removing contenteditable (e.g. offline), not only for clampable trailing ranges.
+                    // Readonly: keep Slate selection when the DOM selection leaves the editor.
                     if (this.readonly && this.editor.selection) {
                         return;
                     }
@@ -1626,8 +1608,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         const { inputType: type } = event;
         const data = event.dataTransfer || event.data || undefined;
         // COMPAT: Safari finishes an interrupted IME composition with beforeinput `deleteCompositionText`
-        // (often without compositionend). Only treat as aborted-composition cleanup when marked aborted;
-        // readonly alone must not discard a just-confirmed composition that races with going offline.
+        // (often without compositionend).
         if (IS_SAFARI && type === 'deleteCompositionText' && this.compositionAborted) {
             this.scheduleAbortedCompositionDomRestore(this.resolveAbortedCompositionPath(event));
             return;
@@ -1773,7 +1754,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                         // isComposing is true will prevent DOM selection being update correctly.
                         this.isComposing = false;
                         if (this.compositionAborted) {
-                            // Interrupted composition (e.g. offline then reconnected): drop Safari's committed text.
                             this.scheduleAbortedCompositionDomRestore(this.resolveAbortedCompositionPath(event));
                             break;
                         }
@@ -1946,13 +1926,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMCompositionEnd(event: CompositionEvent) {
-        // Interrupted composition (offline/readonly/remote): strip browser-committed DOM text and
-        // do not insert into Slate, otherwise reconnect typing replaces those leftover characters
-        // and selection/focus can jump.
-        // Judge only by compositionAborted: readonly alone (e.g. offline flipped after a normal confirm)
-        // must not discard committed text or skip the external compositionEnd callback.
+        // Interrupted composition: drop browser-committed leftover text instead of inserting it.
         if (this.compositionAborted) {
-            // endsWith-only DOM strip for end-of-text leftovers; mid-text uses restoreAbortedCompositionDom below.
             if (event.data) {
                 preventInsertFromComposition(event, this.editor);
             }
@@ -2558,9 +2533,7 @@ const preventInsertFromComposition = (event: Event, editor: AngularEditor) => {
     const insertText = (event as CompositionEvent).data;
     const window = AngularEditor.getWindow(editor);
     const domSelection = window.getSelection();
-    // ensure text node insert composition input text (end-of-text only).
-    // Mid-text aborted leftovers are restored via restoreAbortedCompositionDom, not this heuristic —
-    // matching "text before cursor" here can delete legitimate body text on normal Chrome/Firefox compositionend.
+    // ensure text node insert composition input text
     if (
         insertText &&
         domSelection &&

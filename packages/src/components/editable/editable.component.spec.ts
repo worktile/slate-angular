@@ -149,7 +149,6 @@ describe('Editable Component', () => {
             flush();
         }).not.toThrow();
         expect(editable.isComposing).toBeFalse();
-        // Must not mark aborted: a later legitimate compositionend should still be able to commit.
         expect((editable as any).compositionAborted).toBeFalse();
     }));
 
