@@ -122,6 +122,10 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     private destroy$ = new Subject();
 
     isComposing = false;
+    private compositionAborted = false;
+    private abortedCompositionPath: Path | null = null;
+    private abortedCompositionRestoreTimer: ReturnType<typeof setTimeout> | null = null;
+    private forceRenderCompositionTimer: ReturnType<typeof setTimeout> | null = null;
     isDraggingInternally = false;
     isUpdatingSelection = false;
     latestElement = null as DOMElement | null;
@@ -289,9 +293,93 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         const readonlyChange = simpleChanges['readonly'];
         if (readonlyChange) {
             IS_READ_ONLY.set(this.editor, this.readonly);
+            if (this.readonly) {
+                this.abortComposition();
+                IS_FOCUSED.delete(this.editor);
+            }
             this.render();
-            this.toSlateSelection();
+            if (this.abortedCompositionPath) {
+                this.restoreAbortedCompositionDom();
+            }
+            // Readonly: DOM selection is cleared, don't sync it back.
+            if (!this.readonly) {
+                this.toSlateSelection();
+            }
         }
+    }
+
+    private abortComposition() {
+        if (!this.isComposing) {
+            return;
+        }
+        this.compositionAborted = true;
+        this.isComposing = false;
+        if (this.editor.selection?.anchor) {
+            this.abortedCompositionPath = this.editor.selection.anchor.path;
+        }
+        if (this.editor.selection && Range.isExpanded(this.editor.selection)) {
+            Transforms.collapse(this.editor, { edge: 'focus' });
+        }
+    }
+
+    private restoreAbortedCompositionDom(fallbackPath?: Path | null) {
+        const path = this.abortedCompositionPath ?? fallbackPath ?? null;
+        if (!path) {
+            return;
+        }
+        try {
+            const node = Node.get(this.editor, path);
+            if (!SlateText.isText(node)) {
+                return;
+            }
+            const textDom = AngularEditor.toDOMNode(this.editor, node);
+            restoreStringDomsToText(textDom, node.text);
+        } catch {}
+    }
+
+    private resolveAbortedCompositionPath(event: { getTargetRanges?: () => DOMStaticRange[] }): Path | null {
+        if (this.abortedCompositionPath) {
+            return this.abortedCompositionPath;
+        }
+        const candidates: (DOMStaticRange | DOMSelection)[] = [];
+        try {
+            const [targetRange] = event.getTargetRanges?.() ?? [];
+            if (targetRange) {
+                candidates.push(targetRange);
+            }
+        } catch {}
+        const root = AngularEditor.findDocumentOrShadowRoot(this.editor);
+        const domSelection = (root as Document).getSelection();
+        if (domSelection && domSelection.rangeCount > 0) {
+            candidates.push(domSelection);
+        }
+        for (const candidate of candidates) {
+            try {
+                const range = AngularEditor.toSlateRange(this.editor, candidate, { exactMatch: false, suppressThrow: true });
+                if (range) {
+                    return range.anchor.path;
+                }
+            } catch {}
+        }
+        return this.editor.selection?.anchor.path ?? null;
+    }
+
+    /** Restore on the next macrotask: Safari may mutate the DOM after beforeinput. */
+    private scheduleAbortedCompositionDomRestore(path: Path | null) {
+        if (this.abortedCompositionRestoreTimer != null) {
+            clearTimeout(this.abortedCompositionRestoreTimer);
+        }
+        this.abortedCompositionRestoreTimer = setTimeout(() => {
+            this.abortedCompositionRestoreTimer = null;
+            this.restoreAbortedCompositionDom(path);
+            this.clearAbortedComposition();
+        }, 0);
+    }
+
+    private clearAbortedComposition() {
+        this.compositionAborted = false;
+        this.abortedCompositionPath = null;
+        this.isComposing = false;
     }
 
     registerOnChange(fn: any) {
@@ -1131,27 +1219,44 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             // At this time, the following matching conditions are met, assign isComposing to false, and the status is wrong
             // this time condition is true and isComposing is assigned false
             // Therefore, need to wait for the composition input text to be rendered before performing condition matching
-            setTimeout(() => {
-                const textNode = Node.get(this.editor, this.editor.selection!.anchor.path);
-                const textDOMNode = AngularEditor.toDOMNode(this.editor, textNode);
-                let textContent = '';
-                // skip decorate text
-                textDOMNode.querySelectorAll('[editable-text]').forEach(stringDOMNode => {
-                    let text = stringDOMNode.textContent || '';
-                    const zeroChar = '\uFEFF';
-                    // remove zero with char
-                    if (text.startsWith(zeroChar)) {
-                        text = text.slice(1);
-                    }
-                    if (text.endsWith(zeroChar)) {
-                        text = text.slice(0, text.length - 1);
-                    }
-                    textContent += text;
-                });
-                if (Node.string(textNode).endsWith(textContent)) {
-                    this.isComposing = false;
+            if (!this.editor.selection?.anchor) {
+                this.isComposing = false;
+            } else {
+                if (this.forceRenderCompositionTimer != null) {
+                    clearTimeout(this.forceRenderCompositionTimer);
                 }
-            }, 0);
+                this.forceRenderCompositionTimer = setTimeout(() => {
+                    this.forceRenderCompositionTimer = null;
+                    try {
+                        const selection = this.editor.selection;
+                        if (!selection?.anchor) {
+                            this.isComposing = false;
+                            return;
+                        }
+                        const textNode = Node.get(this.editor, selection.anchor.path);
+                        const textDOMNode = AngularEditor.toDOMNode(this.editor, textNode);
+                        let textContent = '';
+                        // skip decorate text
+                        textDOMNode.querySelectorAll('[editable-text]').forEach(stringDOMNode => {
+                            let text = stringDOMNode.textContent || '';
+                            const zeroChar = '\uFEFF';
+                            // remove zero with char
+                            if (text.startsWith(zeroChar)) {
+                                text = text.slice(1);
+                            }
+                            if (text.endsWith(zeroChar)) {
+                                text = text.slice(0, text.length - 1);
+                            }
+                            textContent += text;
+                        });
+                        if (Node.string(textNode).endsWith(textContent)) {
+                            this.isComposing = false;
+                        }
+                    } catch {
+                        this.isComposing = false;
+                    }
+                }, 0);
+            }
         }
         if (this.editor.selection) {
             const visibleSelection = clampSelectionToVisibleRange(this.editor, this.editor.selection, visibleStates);
@@ -1387,12 +1492,17 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
                 if (activeElement === el) {
                     this.latestElement = activeElement;
-                    IS_FOCUSED.set(this.editor, true);
+                    if (!this.readonly) {
+                        IS_FOCUSED.set(this.editor, true);
+                    }
                 } else {
                     IS_FOCUSED.delete(this.editor);
                 }
 
                 if (!domSelection) {
+                    if (this.readonly && this.editor.selection) {
+                        return;
+                    }
                     return Transforms.deselect(this.editor);
                 }
 
@@ -1407,6 +1517,9 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                         if (!this.editor.selection || !Range.equals(clampedRange, this.editor.selection)) {
                             Transforms.select(this.editor, clampedRange);
                         }
+                        return;
+                    }
+                    if (this.readonly && this.editor.selection) {
                         return;
                     }
                     Transforms.deselect(this.editor);
@@ -1465,6 +1578,12 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         const { selection } = editor;
         const { inputType: type } = event;
         const data = event.dataTransfer || event.data || undefined;
+        // COMPAT: Safari finishes an interrupted IME composition with beforeinput `deleteCompositionText`
+        // (often without compositionend).
+        if (IS_SAFARI && type === 'deleteCompositionText' && this.compositionAborted) {
+            this.scheduleAbortedCompositionDomRestore(this.resolveAbortedCompositionPath(event));
+            return;
+        }
         if (IS_ANDROID) {
             let targetRange: Range | null = null;
             let [nativeTargetRange] = event.getTargetRanges();
@@ -1530,7 +1649,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
                 // COMPAT: If the selection is expanded, even if the command seems like
                 // a delete forward/backward command it should delete the selection.
-                if (selection && Range.isExpanded(selection) && type.startsWith('delete')) {
+                if (selection && Range.isExpanded(selection) && type.startsWith('delete') && type !== 'deleteCompositionText') {
                     const direction = type.endsWith('Backward') ? 'backward' : 'forward';
                     Editor.deleteFragment(editor, { direction });
                     return;
@@ -1605,6 +1724,10 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                         // because DOM selection in sync will be exec before `compositionend` event
                         // isComposing is true will prevent DOM selection being update correctly.
                         this.isComposing = false;
+                        if (this.compositionAborted) {
+                            this.scheduleAbortedCompositionDomRestore(this.resolveAbortedCompositionPath(event));
+                            break;
+                        }
                         preventInsertFromComposition(event, this.editor);
                     }
                     case 'insertFromDrop':
@@ -1633,8 +1756,13 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMBlur(event: FocusEvent) {
+        if (this.readonly) {
+            this.abortComposition();
+            IS_FOCUSED.delete(this.editor);
+            return;
+        }
+
         if (
-            this.readonly ||
             this.isUpdatingSelection ||
             !AngularEditor.hasEditableTarget(this.editor, event.target) ||
             this.isDOMEventHandled(event, this.blur)
@@ -1743,6 +1871,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMCompositionStart(event: CompositionEvent) {
+        this.clearAbortedComposition();
         const { selection } = this.editor;
         if (selection) {
             // solve the problem of cross node Chinese input
@@ -1766,6 +1895,21 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMCompositionEnd(event: CompositionEvent) {
+        if (this.compositionAborted) {
+            if (event.data) {
+                preventInsertFromComposition(event, this.editor);
+            }
+            if (this.editor.selection && Range.isExpanded(this.editor.selection)) {
+                Transforms.collapse(this.editor, { edge: 'focus' });
+            }
+            this.forceRender();
+            if (this.abortedCompositionPath) {
+                this.restoreAbortedCompositionDom();
+            }
+            this.clearAbortedComposition();
+            return;
+        }
+
         if (!event.data && this.editor.selection && !Range.isCollapsed(this.editor.selection)) {
             Transforms.delete(this.editor);
         }
@@ -2264,6 +2408,14 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     //#endregion
 
     ngOnDestroy() {
+        if (this.abortedCompositionRestoreTimer != null) {
+            clearTimeout(this.abortedCompositionRestoreTimer);
+            this.abortedCompositionRestoreTimer = null;
+        }
+        if (this.forceRenderCompositionTimer != null) {
+            clearTimeout(this.forceRenderCompositionTimer);
+            this.forceRenderCompositionTimer = null;
+        }
         this.editorResizeObserver?.disconnect();
         this.editorScrollContainerResizeObserver?.disconnect();
         NODE_TO_ELEMENT.delete(this.editor);
@@ -2358,5 +2510,27 @@ const preventInsertFromComposition = (event: Event, editor: AngularEditor) => {
     ) {
         const textNode = domSelection.anchorNode;
         textNode.splitText(textNode.length - insertText.length).remove();
+    }
+};
+
+/** Only rewrites a single undecorated string leaf; skips multi-leaf decorate. */
+const restoreStringDomsToText = (textDom: HTMLElement, text: string) => {
+    const stringEls = Array.from(textDom.querySelectorAll<HTMLElement>('[data-slate-string="true"]')).filter(
+        el => !el.hasAttribute('data-slate-zero-width')
+    );
+    if (stringEls.length !== 1) {
+        return;
+    }
+
+    const el = stringEls[0];
+    if (el.textContent === text) {
+        return;
+    }
+    const zeroSpan = Array.from(el.children).find(
+        child => child.hasAttribute('data-slate-zero-width') || !!(child as HTMLElement).querySelector?.('[data-slate-zero-width]')
+    ) as HTMLElement | undefined;
+    el.textContent = text;
+    if (zeroSpan) {
+        el.appendChild(zeroSpan);
     }
 };
