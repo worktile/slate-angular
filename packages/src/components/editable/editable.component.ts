@@ -334,8 +334,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
      * forceRender/render won't rewrite them when Slate text is unchanged (memoized), so reset DOM from model.
      * Keep abortedCompositionPath until compositionAborted is cleared so delayed compositionend can restore again.
      */
-    private restoreAbortedCompositionDom() {
-        const path = this.abortedCompositionPath;
+    private restoreAbortedCompositionDom(fallbackPath?: Path | null) {
+        const path = this.abortedCompositionPath ?? fallbackPath ?? null;
         if (!path) {
             return;
         }
@@ -349,6 +349,52 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         } catch {
             // Path may be invalid after remote sync; ignore.
         }
+    }
+
+    /**
+     * Safari ends an interrupted composition with beforeinput `deleteCompositionText` (often without compositionend).
+     * Locate the text node holding the leftover composition text: recorded aborted path, then the event target range,
+     * then the DOM selection.
+     */
+    private resolveAbortedCompositionPath(event: { getTargetRanges?: () => DOMStaticRange[] }): Path | null {
+        if (this.abortedCompositionPath) {
+            return this.abortedCompositionPath;
+        }
+        const candidates: (DOMStaticRange | DOMSelection)[] = [];
+        try {
+            const [targetRange] = event.getTargetRanges?.() ?? [];
+            if (targetRange) {
+                candidates.push(targetRange);
+            }
+        } catch {
+            // getTargetRanges may be unsupported; fall through to DOM selection.
+        }
+        const root = AngularEditor.findDocumentOrShadowRoot(this.editor);
+        const domSelection = (root as Document).getSelection();
+        if (domSelection && domSelection.rangeCount > 0) {
+            candidates.push(domSelection);
+        }
+        for (const candidate of candidates) {
+            try {
+                const range = AngularEditor.toSlateRange(this.editor, candidate, { exactMatch: false, suppressThrow: true });
+                if (range) {
+                    return range.anchor.path;
+                }
+            } catch {
+                // Try next candidate.
+            }
+        }
+        return this.editor.selection?.anchor.path ?? null;
+    }
+
+    /**
+     * Safari may mutate the DOM after beforeinput is dispatched, and may follow with insertFromComposition,
+     * so restore on the next macrotask, after those DOM updates.
+     */
+    private scheduleAbortedCompositionDomRestore(path: Path | null) {
+        setTimeout(() => {
+            this.restoreAbortedCompositionDom(path);
+        }, 0);
     }
 
     private clearAbortedComposition() {
@@ -1546,6 +1592,11 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         const { selection } = editor;
         const { inputType: type } = event;
         const data = event.dataTransfer || event.data || undefined;
+        // COMPAT: Safari finishes an interrupted IME composition with beforeinput `deleteCompositionText`.
+        if (type === 'deleteCompositionText' && (this.compositionAborted || this.readonly)) {
+            this.scheduleAbortedCompositionDomRestore(this.resolveAbortedCompositionPath(event));
+            return;
+        }
         if (IS_ANDROID) {
             let targetRange: Range | null = null;
             let [nativeTargetRange] = event.getTargetRanges();
@@ -1611,7 +1662,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
                 // COMPAT: If the selection is expanded, even if the command seems like
                 // a delete forward/backward command it should delete the selection.
-                if (selection && Range.isExpanded(selection) && type.startsWith('delete')) {
+                if (selection && Range.isExpanded(selection) && type.startsWith('delete') && type !== 'deleteCompositionText') {
                     const direction = type.endsWith('Backward') ? 'backward' : 'forward';
                     Editor.deleteFragment(editor, { direction });
                     return;
@@ -1686,6 +1737,11 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                         // because DOM selection in sync will be exec before `compositionend` event
                         // isComposing is true will prevent DOM selection being update correctly.
                         this.isComposing = false;
+                        if (this.compositionAborted) {
+                            // Interrupted composition (e.g. offline then reconnected): drop Safari's committed text.
+                            this.scheduleAbortedCompositionDomRestore(this.resolveAbortedCompositionPath(event));
+                            break;
+                        }
                         preventInsertFromComposition(event, this.editor);
                     }
                     case 'insertFromDrop':
