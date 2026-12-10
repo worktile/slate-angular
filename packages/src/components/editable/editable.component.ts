@@ -129,6 +129,10 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     private compositionAborted = false;
     /** Path of the text node where composition was aborted; used to restore DOM when model is unchanged. */
     private abortedCompositionPath: Path | null = null;
+    /** Pending Safari/macrotask restore after interrupted composition; cleared on destroy. */
+    private abortedCompositionRestoreTimer: ReturnType<typeof setTimeout> | null = null;
+    /** Pending forceRender composition-repair timer; cleared on destroy. */
+    private forceRenderCompositionTimer: ReturnType<typeof setTimeout> | null = null;
     isDraggingInternally = false;
     isUpdatingSelection = false;
     latestElement = null as DOMElement | null;
@@ -396,8 +400,15 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
      * so restore on the next macrotask, after those DOM updates.
      */
     private scheduleAbortedCompositionDomRestore(path: Path | null) {
-        setTimeout(() => {
+        if (this.abortedCompositionRestoreTimer != null) {
+            clearTimeout(this.abortedCompositionRestoreTimer);
+        }
+        this.abortedCompositionRestoreTimer = setTimeout(() => {
+            this.abortedCompositionRestoreTimer = null;
             this.restoreAbortedCompositionDom(path);
+            // Safari often never fires compositionend after deleteCompositionText; clear here so the
+            // next insertFromComposition is not treated as an aborted leftover.
+            this.clearAbortedComposition();
         }, 0);
     }
 
@@ -1245,16 +1256,22 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             // this time condition is true and isComposing is assigned false
             // Therefore, need to wait for the composition input text to be rendered before performing condition matching
             // Offline/reconnect or remote updates may clear selection and tear down the composing DOM before
-            // compositionend fires; never read selection.anchor without a null check, and abort composition on failure
-            // so keydown/selection sync are not stuck and incomplete IME text is not committed later.
+            // compositionend fires; never read selection.anchor without a null check.
+            // Only clear isComposing here — do not mark compositionAborted. Offline/readonly already
+            // calls abortComposition(); marking aborted on empty selection or DOM lookup failure can
+            // make a later legitimate compositionend drop real input.
             if (!this.editor.selection?.anchor) {
-                this.abortComposition();
+                this.isComposing = false;
             } else {
-                setTimeout(() => {
+                if (this.forceRenderCompositionTimer != null) {
+                    clearTimeout(this.forceRenderCompositionTimer);
+                }
+                this.forceRenderCompositionTimer = setTimeout(() => {
+                    this.forceRenderCompositionTimer = null;
                     try {
                         const selection = this.editor.selection;
                         if (!selection?.anchor) {
-                            this.abortComposition();
+                            this.isComposing = false;
                             return;
                         }
                         const textNode = Node.get(this.editor, selection.anchor.path);
@@ -1279,7 +1296,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                             this.isComposing = false;
                         }
                     } catch {
-                        this.abortComposition();
+                        this.isComposing = false;
                     }
                 }, 0);
             }
@@ -1608,8 +1625,10 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         const { selection } = editor;
         const { inputType: type } = event;
         const data = event.dataTransfer || event.data || undefined;
-        // COMPAT: Safari finishes an interrupted IME composition with beforeinput `deleteCompositionText`.
-        if (type === 'deleteCompositionText' && (this.compositionAborted || this.readonly)) {
+        // COMPAT: Safari finishes an interrupted IME composition with beforeinput `deleteCompositionText`
+        // (often without compositionend). Only treat as aborted-composition cleanup when marked aborted;
+        // readonly alone must not discard a just-confirmed composition that races with going offline.
+        if (IS_SAFARI && type === 'deleteCompositionText' && this.compositionAborted) {
             this.scheduleAbortedCompositionDomRestore(this.resolveAbortedCompositionPath(event));
             return;
         }
@@ -1930,12 +1949,14 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         // Interrupted composition (offline/readonly/remote): strip browser-committed DOM text and
         // do not insert into Slate, otherwise reconnect typing replaces those leftover characters
         // and selection/focus can jump.
-        if (this.compositionAborted || this.readonly) {
+        // Judge only by compositionAborted: readonly alone (e.g. offline flipped after a normal confirm)
+        // must not discard committed text or skip the external compositionEnd callback.
+        if (this.compositionAborted) {
+            // endsWith-only DOM strip for end-of-text leftovers; mid-text uses restoreAbortedCompositionDom below.
             if (event.data) {
                 preventInsertFromComposition(event, this.editor);
             }
-            // Only normalize selection for an aborted composition; readonly alone must keep expanded ranges.
-            if (this.compositionAborted && this.editor.selection && Range.isExpanded(this.editor.selection)) {
+            if (this.editor.selection && Range.isExpanded(this.editor.selection)) {
                 Transforms.collapse(this.editor, { edge: 'focus' });
             }
             this.forceRender();
@@ -2444,6 +2465,14 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     //#endregion
 
     ngOnDestroy() {
+        if (this.abortedCompositionRestoreTimer != null) {
+            clearTimeout(this.abortedCompositionRestoreTimer);
+            this.abortedCompositionRestoreTimer = null;
+        }
+        if (this.forceRenderCompositionTimer != null) {
+            clearTimeout(this.forceRenderCompositionTimer);
+            this.forceRenderCompositionTimer = null;
+        }
         this.editorResizeObserver?.disconnect();
         this.editorScrollContainerResizeObserver?.disconnect();
         NODE_TO_ELEMENT.delete(this.editor);
@@ -2529,22 +2558,16 @@ const preventInsertFromComposition = (event: Event, editor: AngularEditor) => {
     const insertText = (event as CompositionEvent).data;
     const window = AngularEditor.getWindow(editor);
     const domSelection = window.getSelection();
-    if (!insertText || !domSelection || !(domSelection.anchorNode instanceof Text)) {
-        return;
-    }
-    const textNode = domSelection.anchorNode;
-    const content = textNode.textContent || '';
-    const offset = domSelection.anchorOffset;
-
-    // Mid-text composition: cursor is usually after the composed segment.
-    if (offset >= insertText.length && content.slice(offset - insertText.length, offset) === insertText) {
-        textNode.splitText(offset);
-        textNode.splitText(offset - insertText.length).remove();
-        return;
-    }
-
-    // End-of-text composition (legacy path).
-    if (content.endsWith(insertText)) {
+    // ensure text node insert composition input text (end-of-text only).
+    // Mid-text aborted leftovers are restored via restoreAbortedCompositionDom, not this heuristic —
+    // matching "text before cursor" here can delete legitimate body text on normal Chrome/Firefox compositionend.
+    if (
+        insertText &&
+        domSelection &&
+        domSelection.anchorNode instanceof Text &&
+        domSelection.anchorNode.textContent?.endsWith(insertText)
+    ) {
+        const textNode = domSelection.anchorNode;
         textNode.splitText(textNode.length - insertText.length).remove();
     }
 };
