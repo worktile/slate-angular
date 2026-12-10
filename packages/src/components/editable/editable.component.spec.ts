@@ -222,6 +222,121 @@ describe('Editable Component', () => {
         expect(Editor.string(component.editor, [])).toEqual('hello world');
     }));
 
+    it('should keep expanded selection when switching to readonly without composing', fakeAsync(() => {
+        component.value = [
+            {
+                type: 'paragraph',
+                children: [{ text: 'hello world' }]
+            }
+        ];
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        Transforms.select(component.editor, {
+            anchor: { path: [0, 0], offset: 0 },
+            focus: { path: [0, 0], offset: 5 }
+        });
+        expect(Range.isExpanded(component.editor.selection!)).toBeTrue();
+
+        component.readonly = true;
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        expect(Range.isExpanded(component.editor.selection!)).toBeTrue();
+        expect(Range.equals(component.editor.selection!, {
+            anchor: { path: [0, 0], offset: 0 },
+            focus: { path: [0, 0], offset: 5 }
+        })).toBeTrue();
+    }));
+
+    it('should not rewrite decorated multi-leaf DOM when toggling readonly without composing', fakeAsync(() => {
+        component.value = [
+            {
+                type: 'paragraph',
+                children: [{ text: 'hello world' }]
+            }
+        ];
+        component.generateDecorate('world');
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        const textDom = AngularEditor.toDOMNode(component.editor, Node.get(component.editor, [0, 0])) as HTMLElement;
+        const stringEls = Array.from(textDom.querySelectorAll<HTMLElement>('[data-slate-string="true"]')).filter(
+            el => !el.hasAttribute('data-slate-zero-width')
+        );
+        expect(stringEls.length).toBeGreaterThan(1);
+        const before = stringEls.map(el => el.textContent);
+
+        Transforms.select(component.editor, {
+            anchor: { path: [0, 0], offset: 0 },
+            focus: { path: [0, 0], offset: 5 }
+        });
+        component.readonly = true;
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+        component.readonly = false;
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        const afterEls = Array.from(textDom.querySelectorAll<HTMLElement>('[data-slate-string="true"]')).filter(
+            el => !el.hasAttribute('data-slate-zero-width')
+        );
+        expect(afterEls.map(el => el.textContent)).toEqual(before);
+        expect(Editor.string(component.editor, [])).toEqual('hello world');
+    }));
+
+    it('should discard compositionend that arrives after reconnect', fakeAsync(() => {
+        component.value = [
+            {
+                type: 'paragraph',
+                children: [{ text: 'hello world' }]
+            }
+        ];
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        const editable = component.editableComponent;
+        Transforms.select(component.editor, { path: [0, 0], offset: 5 });
+        editable.isComposing = true;
+
+        const textDom = AngularEditor.toDOMNode(component.editor, Node.get(component.editor, [0, 0])) as HTMLElement;
+        const stringEl = textDom.querySelector('[data-slate-string="true"]') as HTMLElement;
+        stringEl.textContent = 'helloXXworld';
+
+        // Offline interrupts composition.
+        component.readonly = true;
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+        expect(stringEl.textContent).toEqual('hello world');
+
+        // Network recovers before compositionend arrives.
+        component.readonly = false;
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        // Browser may commit incomplete IME text again when compositionend finally fires.
+        const textDomAfterReconnect = AngularEditor.toDOMNode(component.editor, Node.get(component.editor, [0, 0])) as HTMLElement;
+        const stringElAfterReconnect = textDomAfterReconnect.querySelector('[data-slate-string="true"]') as HTMLElement;
+        stringElAfterReconnect.textContent = 'helloXXworld';
+        const editorElement = AngularEditor.toDOMNode(component.editor, component.editor);
+        editorElement.dispatchEvent(new CompositionEvent('compositionend', { data: 'XX', bubbles: true }));
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        expect(Editor.string(component.editor, [])).toEqual('hello world');
+        expect(stringElAfterReconnect.textContent).toEqual('hello world');
+        expect(editable.isComposing).toBeFalse();
+    }));
+
     it('should update placeholder text when reset plaeceholder parameter', fakeAsync(() => {
         const placeholder = 'hello world';
         component.placeholder = placeholder;

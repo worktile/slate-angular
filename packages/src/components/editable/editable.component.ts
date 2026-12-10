@@ -303,8 +303,10 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 IS_FOCUSED.delete(this.editor);
             }
             this.render();
-            // Model is unchanged so list/leaf memoization skips updates; explicitly restore DOM text.
-            this.restoreAbortedCompositionDom();
+            // Only restore when composition was aborted; avoid touching decorate leaves on normal readonly toggles.
+            if (this.abortedCompositionPath) {
+                this.restoreAbortedCompositionDom();
+            }
             this.toSlateSelection();
         }
     }
@@ -314,12 +316,13 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
      * Incomplete composition characters must not be committed to Slate on the later compositionend.
      */
     private abortComposition() {
-        if (this.isComposing) {
-            this.compositionAborted = true;
-            this.isComposing = false;
-            if (this.editor.selection?.anchor) {
-                this.abortedCompositionPath = this.editor.selection.anchor.path;
-            }
+        if (!this.isComposing) {
+            return;
+        }
+        this.compositionAborted = true;
+        this.isComposing = false;
+        if (this.editor.selection?.anchor) {
+            this.abortedCompositionPath = this.editor.selection.anchor.path;
         }
         if (this.editor.selection && Range.isExpanded(this.editor.selection)) {
             Transforms.collapse(this.editor, { edge: 'focus' });
@@ -329,10 +332,10 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     /**
      * Browser may leave incomplete IME characters in the middle of a text DOM node.
      * forceRender/render won't rewrite them when Slate text is unchanged (memoized), so reset DOM from model.
+     * Keep abortedCompositionPath until compositionAborted is cleared so delayed compositionend can restore again.
      */
     private restoreAbortedCompositionDom() {
-        const path = this.abortedCompositionPath ?? this.editor.selection?.anchor.path ?? null;
-        this.abortedCompositionPath = null;
+        const path = this.abortedCompositionPath;
         if (!path) {
             return;
         }
@@ -346,6 +349,12 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         } catch {
             // Path may be invalid after remote sync; ignore.
         }
+    }
+
+    private clearAbortedComposition() {
+        this.compositionAborted = false;
+        this.abortedCompositionPath = null;
+        this.isComposing = false;
     }
 
     registerOnChange(fn: any) {
@@ -1822,7 +1831,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMCompositionStart(event: CompositionEvent) {
-        this.compositionAborted = false;
+        this.clearAbortedComposition();
         const { selection } = this.editor;
         if (selection) {
             // solve the problem of cross node Chinese input
@@ -1853,13 +1862,15 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             if (event.data) {
                 preventInsertFromComposition(event, this.editor);
             }
-            if (this.editor.selection && Range.isExpanded(this.editor.selection)) {
+            // Only normalize selection for an aborted composition; readonly alone must keep expanded ranges.
+            if (this.compositionAborted && this.editor.selection && Range.isExpanded(this.editor.selection)) {
                 Transforms.collapse(this.editor, { edge: 'focus' });
             }
-            this.compositionAborted = false;
-            this.isComposing = false;
             this.forceRender();
-            this.restoreAbortedCompositionDom();
+            if (this.abortedCompositionPath) {
+                this.restoreAbortedCompositionDom();
+            }
+            this.clearAbortedComposition();
             return;
         }
 
@@ -2469,40 +2480,25 @@ const preventInsertFromComposition = (event: Event, editor: AngularEditor) => {
 /**
  * Reset slate string DOM nodes under a text element to the model text.
  * Needed when IME mutated DOM in the middle of a node and memoized render skips updates.
+ * Only handles a single undecorated string leaf; multi-leaf decorate boundaries must not be rewritten here.
  */
 const restoreStringDomsToText = (textDom: HTMLElement, text: string) => {
     const stringEls = Array.from(textDom.querySelectorAll<HTMLElement>('[data-slate-string="true"]')).filter(
         el => !el.hasAttribute('data-slate-zero-width')
     );
-    if (stringEls.length === 0) {
+    if (stringEls.length !== 1) {
         return;
     }
 
-    const resetElement = (el: HTMLElement, value: string) => {
-        if (el.textContent === value) {
-            return;
-        }
-        const zeroSpan = Array.from(el.children).find(
-            child => child.hasAttribute('data-slate-zero-width') || !!(child as HTMLElement).querySelector?.('[data-slate-zero-width]')
-        ) as HTMLElement | undefined;
-        el.textContent = value;
-        if (zeroSpan) {
-            el.appendChild(zeroSpan);
-        }
-    };
-
-    if (stringEls.length === 1) {
-        resetElement(stringEls[0], text);
+    const el = stringEls[0];
+    if (el.textContent === text) {
         return;
     }
-
-    const joined = stringEls.map(el => el.textContent || '').join('');
-    if (joined === text) {
-        return;
-    }
-    // Decorated leaves: put canonical text on the first leaf and clear the rest so leftovers cannot be typed over.
-    resetElement(stringEls[0], text);
-    for (let i = 1; i < stringEls.length; i++) {
-        resetElement(stringEls[i], '');
+    const zeroSpan = Array.from(el.children).find(
+        child => child.hasAttribute('data-slate-zero-width') || !!(child as HTMLElement).querySelector?.('[data-slate-zero-width]')
+    ) as HTMLElement | undefined;
+    el.textContent = text;
+    if (zeroSpan) {
+        el.appendChild(zeroSpan);
     }
 };
