@@ -307,7 +307,11 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             if (this.abortedCompositionPath) {
                 this.restoreAbortedCompositionDom();
             }
-            this.toSlateSelection();
+            // Entering readonly: keep Slate selection (expanded ranges) and do not re-derive IS_FOCUSED from DOM.
+            // contenteditable removal often clears/stales DOM selection; DOM→Slate sync would deselect and may set focus again.
+            if (!this.readonly) {
+                this.toSlateSelection();
+            }
         }
     }
 
@@ -1514,12 +1518,19 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
                 if (activeElement === el) {
                     this.latestElement = activeElement;
-                    IS_FOCUSED.set(this.editor, true);
+                    // Readonly intentionally clears focus (e.g. offline); do not restore it from a lingering activeElement.
+                    if (!this.readonly) {
+                        IS_FOCUSED.set(this.editor, true);
+                    }
                 } else {
                     IS_FOCUSED.delete(this.editor);
                 }
 
                 if (!domSelection) {
+                    // Readonly may leave Slate selection intact after DOM selection is cleared.
+                    if (this.readonly && this.editor.selection) {
+                        return;
+                    }
                     return Transforms.deselect(this.editor);
                 }
 
@@ -1534,6 +1545,11 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                         if (!this.editor.selection || !Range.equals(clampedRange, this.editor.selection)) {
                             Transforms.select(this.editor, clampedRange);
                         }
+                        return;
+                    }
+                    // Preserve Slate selection when readonly DOM selection leaves the editor as a side effect
+                    // of removing contenteditable (e.g. offline), not only for clampable trailing ranges.
+                    if (this.readonly && this.editor.selection) {
                         return;
                     }
                     Transforms.deselect(this.editor);

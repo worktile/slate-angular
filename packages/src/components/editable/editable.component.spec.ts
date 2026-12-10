@@ -565,7 +565,12 @@ describe('Editable Component', () => {
             return el;
         };
 
-        const selectDomRange = (startContainer: Node, startOffset: number, endContainer: Node, endOffset: number) => {
+        const selectDomRange = (
+            startContainer: globalThis.Node,
+            startOffset: number,
+            endContainer: globalThis.Node,
+            endOffset: number
+        ) => {
             const selection = window.getSelection()!;
             const range = document.createRange();
             range.setStart(startContainer, startOffset);
