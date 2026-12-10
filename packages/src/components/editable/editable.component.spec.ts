@@ -3,6 +3,7 @@ import { By } from '@angular/platform-browser';
 import { AngularEditor, getClipboardFromHTMLText } from 'slate-angular';
 import { AdvancedEditableComponent, configureBasicEditableTestingModule, dispatchFakeEvent } from '../../testing';
 import { Editor, Range, Transforms } from 'slate';
+import { IS_FOCUSED } from 'slate-dom';
 
 describe('Editable Component', () => {
     let component: AdvancedEditableComponent;
@@ -132,6 +133,93 @@ describe('Editable Component', () => {
         fixture.detectChanges();
         let placeholderLeafWithContent = document.querySelector('[data-slate-placeholder="true"]');
         expect(placeholderLeafWithContent).toBeNull();
+    }));
+
+    it('should clear isComposing on forceRender when selection is null', fakeAsync(() => {
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        const editable = component.editableComponent;
+        editable.isComposing = true;
+        Transforms.deselect(component.editor);
+
+        expect(() => {
+            editable.forceRender();
+            flush();
+        }).not.toThrow();
+        expect(editable.isComposing).toBeFalse();
+    }));
+
+    it('should clear focus and composing state when switching to readonly', fakeAsync(() => {
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        const editable = component.editableComponent;
+        AngularEditor.focus(component.editor);
+        editable.isComposing = true;
+        IS_FOCUSED.set(component.editor, true);
+        component.readonly = true;
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        expect(editable.isComposing).toBeFalse();
+        expect(IS_FOCUSED.get(component.editor)).toBeFalsy();
+    }));
+
+    it('should discard aborted compositionend text instead of inserting it', fakeAsync(() => {
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        const editable = component.editableComponent;
+        const before = Editor.string(component.editor, []);
+        editable.isComposing = true;
+        component.readonly = true;
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        const editorElement = AngularEditor.toDOMNode(component.editor, component.editor);
+        editorElement.dispatchEvent(new CompositionEvent('compositionend', { data: 'ni', bubbles: true }));
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        expect(Editor.string(component.editor, [])).toEqual(before);
+        expect(editable.isComposing).toBeFalse();
+    }));
+
+    it('should restore mid-text DOM leftovers after aborted composition', fakeAsync(() => {
+        component.value = [
+            {
+                type: 'paragraph',
+                children: [{ text: 'hello world' }]
+            }
+        ];
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        const editable = component.editableComponent;
+        Transforms.select(component.editor, { path: [0, 0], offset: 5 });
+        editable.isComposing = true;
+
+        const textDom = AngularEditor.toDOMNode(component.editor, component.editor.children[0].children[0] as any) as HTMLElement;
+        const stringEl = textDom.querySelector('[data-slate-string="true"]') as HTMLElement;
+        // Simulate browser committing incomplete IME text in the middle.
+        stringEl.textContent = 'helloXXworld';
+        expect(stringEl.textContent).toEqual('helloXXworld');
+
+        component.readonly = true;
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        expect(stringEl.textContent).toEqual('hello world');
+        expect(Editor.string(component.editor, [])).toEqual('hello world');
     }));
 
     it('should update placeholder text when reset plaeceholder parameter', fakeAsync(() => {

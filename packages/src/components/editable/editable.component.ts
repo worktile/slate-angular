@@ -122,6 +122,13 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     private destroy$ = new Subject();
 
     isComposing = false;
+    /**
+     * Set when IME composition is interrupted (offline/readonly/remote render) before compositionend.
+     * compositionend must discard browser-committed text instead of inserting it into Slate.
+     */
+    private compositionAborted = false;
+    /** Path of the text node where composition was aborted; used to restore DOM when model is unchanged. */
+    private abortedCompositionPath: Path | null = null;
     isDraggingInternally = false;
     isUpdatingSelection = false;
     latestElement = null as DOMElement | null;
@@ -289,8 +296,55 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         const readonlyChange = simpleChanges['readonly'];
         if (readonlyChange) {
             IS_READ_ONLY.set(this.editor, this.readonly);
+            // Offline flips the editor to readonly and may interrupt IME without compositionend/blur;
+            // abort composing and clear focus so reconnect can accept input and programmatic focus again.
+            if (this.readonly) {
+                this.abortComposition();
+                IS_FOCUSED.delete(this.editor);
+            }
             this.render();
+            // Model is unchanged so list/leaf memoization skips updates; explicitly restore DOM text.
+            this.restoreAbortedCompositionDom();
             this.toSlateSelection();
+        }
+    }
+
+    /**
+     * Mark in-flight IME as aborted and normalize selection.
+     * Incomplete composition characters must not be committed to Slate on the later compositionend.
+     */
+    private abortComposition() {
+        if (this.isComposing) {
+            this.compositionAborted = true;
+            this.isComposing = false;
+            if (this.editor.selection?.anchor) {
+                this.abortedCompositionPath = this.editor.selection.anchor.path;
+            }
+        }
+        if (this.editor.selection && Range.isExpanded(this.editor.selection)) {
+            Transforms.collapse(this.editor, { edge: 'focus' });
+        }
+    }
+
+    /**
+     * Browser may leave incomplete IME characters in the middle of a text DOM node.
+     * forceRender/render won't rewrite them when Slate text is unchanged (memoized), so reset DOM from model.
+     */
+    private restoreAbortedCompositionDom() {
+        const path = this.abortedCompositionPath ?? this.editor.selection?.anchor.path ?? null;
+        this.abortedCompositionPath = null;
+        if (!path) {
+            return;
+        }
+        try {
+            const node = Node.get(this.editor, path);
+            if (!SlateText.isText(node)) {
+                return;
+            }
+            const textDom = AngularEditor.toDOMNode(this.editor, node);
+            restoreStringDomsToText(textDom, node.text);
+        } catch {
+            // Path may be invalid after remote sync; ignore.
         }
     }
 
@@ -1131,27 +1185,45 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             // At this time, the following matching conditions are met, assign isComposing to false, and the status is wrong
             // this time condition is true and isComposing is assigned false
             // Therefore, need to wait for the composition input text to be rendered before performing condition matching
-            setTimeout(() => {
-                const textNode = Node.get(this.editor, this.editor.selection!.anchor.path);
-                const textDOMNode = AngularEditor.toDOMNode(this.editor, textNode);
-                let textContent = '';
-                // skip decorate text
-                textDOMNode.querySelectorAll('[editable-text]').forEach(stringDOMNode => {
-                    let text = stringDOMNode.textContent || '';
-                    const zeroChar = '\uFEFF';
-                    // remove zero with char
-                    if (text.startsWith(zeroChar)) {
-                        text = text.slice(1);
+            // Offline/reconnect or remote updates may clear selection and tear down the composing DOM before
+            // compositionend fires; never read selection.anchor without a null check, and abort composition on failure
+            // so keydown/selection sync are not stuck and incomplete IME text is not committed later.
+            if (!this.editor.selection?.anchor) {
+                this.abortComposition();
+            } else {
+                setTimeout(() => {
+                    try {
+                        const selection = this.editor.selection;
+                        if (!selection?.anchor) {
+                            this.abortComposition();
+                            return;
+                        }
+                        const textNode = Node.get(this.editor, selection.anchor.path);
+                        const textDOMNode = AngularEditor.toDOMNode(this.editor, textNode);
+                        let textContent = '';
+                        // skip decorate text
+                        textDOMNode.querySelectorAll('[editable-text]').forEach(stringDOMNode => {
+                            let text = stringDOMNode.textContent || '';
+                            const zeroChar = '\uFEFF';
+                            // remove zero with char
+                            if (text.startsWith(zeroChar)) {
+                                text = text.slice(1);
+                            }
+                            if (text.endsWith(zeroChar)) {
+                                text = text.slice(0, text.length - 1);
+                            }
+                            textContent += text;
+                        });
+                        // DOM already matches model: composition was torn down without leftover IME text.
+                        // Only clear the flag; do not mark aborted or a later compositionend may drop real input.
+                        if (Node.string(textNode).endsWith(textContent)) {
+                            this.isComposing = false;
+                        }
+                    } catch {
+                        this.abortComposition();
                     }
-                    if (text.endsWith(zeroChar)) {
-                        text = text.slice(0, text.length - 1);
-                    }
-                    textContent += text;
-                });
-                if (Node.string(textNode).endsWith(textContent)) {
-                    this.isComposing = false;
-                }
-            }, 0);
+                }, 0);
+            }
         }
         if (this.editor.selection) {
             const visibleSelection = clampSelectionToVisibleRange(this.editor, this.editor.selection, visibleStates);
@@ -1633,8 +1705,15 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMBlur(event: FocusEvent) {
+        // Switching to readonly (e.g. offline) removes contenteditable and often fires blur after
+        // composition is interrupted; still abort composing and clear focus so reconnect can focus again.
+        if (this.readonly) {
+            this.abortComposition();
+            IS_FOCUSED.delete(this.editor);
+            return;
+        }
+
         if (
-            this.readonly ||
             this.isUpdatingSelection ||
             !AngularEditor.hasEditableTarget(this.editor, event.target) ||
             this.isDOMEventHandled(event, this.blur)
@@ -1743,6 +1822,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMCompositionStart(event: CompositionEvent) {
+        this.compositionAborted = false;
         const { selection } = this.editor;
         if (selection) {
             // solve the problem of cross node Chinese input
@@ -1766,6 +1846,23 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMCompositionEnd(event: CompositionEvent) {
+        // Interrupted composition (offline/readonly/remote): strip browser-committed DOM text and
+        // do not insert into Slate, otherwise reconnect typing replaces those leftover characters
+        // and selection/focus can jump.
+        if (this.compositionAborted || this.readonly) {
+            if (event.data) {
+                preventInsertFromComposition(event, this.editor);
+            }
+            if (this.editor.selection && Range.isExpanded(this.editor.selection)) {
+                Transforms.collapse(this.editor, { edge: 'focus' });
+            }
+            this.compositionAborted = false;
+            this.isComposing = false;
+            this.forceRender();
+            this.restoreAbortedCompositionDom();
+            return;
+        }
+
         if (!event.data && this.editor.selection && !Range.isCollapsed(this.editor.selection)) {
             Transforms.delete(this.editor);
         }
@@ -2349,14 +2446,63 @@ const preventInsertFromComposition = (event: Event, editor: AngularEditor) => {
     const insertText = (event as CompositionEvent).data;
     const window = AngularEditor.getWindow(editor);
     const domSelection = window.getSelection();
-    // ensure text node insert composition input text
-    if (
-        insertText &&
-        domSelection &&
-        domSelection.anchorNode instanceof Text &&
-        domSelection.anchorNode.textContent?.endsWith(insertText)
-    ) {
-        const textNode = domSelection.anchorNode;
+    if (!insertText || !domSelection || !(domSelection.anchorNode instanceof Text)) {
+        return;
+    }
+    const textNode = domSelection.anchorNode;
+    const content = textNode.textContent || '';
+    const offset = domSelection.anchorOffset;
+
+    // Mid-text composition: cursor is usually after the composed segment.
+    if (offset >= insertText.length && content.slice(offset - insertText.length, offset) === insertText) {
+        textNode.splitText(offset);
+        textNode.splitText(offset - insertText.length).remove();
+        return;
+    }
+
+    // End-of-text composition (legacy path).
+    if (content.endsWith(insertText)) {
         textNode.splitText(textNode.length - insertText.length).remove();
+    }
+};
+
+/**
+ * Reset slate string DOM nodes under a text element to the model text.
+ * Needed when IME mutated DOM in the middle of a node and memoized render skips updates.
+ */
+const restoreStringDomsToText = (textDom: HTMLElement, text: string) => {
+    const stringEls = Array.from(textDom.querySelectorAll<HTMLElement>('[data-slate-string="true"]')).filter(
+        el => !el.hasAttribute('data-slate-zero-width')
+    );
+    if (stringEls.length === 0) {
+        return;
+    }
+
+    const resetElement = (el: HTMLElement, value: string) => {
+        if (el.textContent === value) {
+            return;
+        }
+        const zeroSpan = Array.from(el.children).find(
+            child => child.hasAttribute('data-slate-zero-width') || !!(child as HTMLElement).querySelector?.('[data-slate-zero-width]')
+        ) as HTMLElement | undefined;
+        el.textContent = value;
+        if (zeroSpan) {
+            el.appendChild(zeroSpan);
+        }
+    };
+
+    if (stringEls.length === 1) {
+        resetElement(stringEls[0], text);
+        return;
+    }
+
+    const joined = stringEls.map(el => el.textContent || '').join('');
+    if (joined === text) {
+        return;
+    }
+    // Decorated leaves: put canonical text on the first leaf and clear the rest so leftovers cannot be typed over.
+    resetElement(stringEls[0], text);
+    for (let i = 1; i < stringEls.length; i++) {
+        resetElement(stringEls[i], '');
     }
 };
