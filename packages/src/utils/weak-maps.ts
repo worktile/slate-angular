@@ -13,6 +13,8 @@ export const PLACEHOLDER_SYMBOL = Symbol('placeholder') as unknown as string;
  */
 export const ELEMENT_TO_COMPONENT: WeakMap<Node, BaseElementComponent | BaseFlavour> = new WeakMap();
 
+export const TEXT_TO_LEAVES_RENDER: WeakMap<Node, { syncDOM(): void }> = new WeakMap();
+
 export interface ClampedDOMSelectionRecord {
     selection: Range;
     domSelection: Range;

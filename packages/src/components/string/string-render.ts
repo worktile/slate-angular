@@ -112,11 +112,33 @@ export class SlateStringRender {
             this.type = type;
             return;
         }
-        if (this.type === StringType.normalString) {
+        if (this.type === StringType.normalString && this.nativeElement.textContent !== this.leaf.text) {
             this.nativeElement.textContent = this.leaf.text;
         }
         if (this.type === StringType.compatibleString) {
             updateCompatibleStringNode(this.nativeElement, this.leaf.text);
+        }
+        if (
+            this.type === StringType.normalEmptyText ||
+            this.type === StringType.voidString ||
+            this.type === StringType.lineBreakEmptyString
+        ) {
+            const zeroWidthElement =
+                this.type === StringType.lineBreakEmptyString
+                    ? this.nativeElement
+                    : this.nativeElement.matches('[data-slate-zero-width]')
+                      ? this.nativeElement
+                      : this.nativeElement.querySelector<HTMLElement>('[data-slate-zero-width]');
+            if (zeroWidthElement) {
+                const textNode = Array.from(zeroWidthElement.childNodes).find(child => child.nodeType === 3);
+                if (textNode) {
+                    if (textNode.textContent !== '\uFEFF') {
+                        textNode.textContent = '\uFEFF';
+                    }
+                } else {
+                    zeroWidthElement.insertBefore(document.createTextNode('\uFEFF'), zeroWidthElement.firstChild);
+                }
+            }
         }
     }
 
@@ -158,10 +180,19 @@ export const createCompatibleStringNode = (text: string) => {
 };
 
 export const updateCompatibleStringNode = (stringNode: HTMLSpanElement, text: string) => {
-    const zeroWidthSpan = stringNode.querySelector('span');
-    stringNode.textContent = text;
-    if (zeroWidthSpan) {
-        stringNode.appendChild(zeroWidthSpan);
+    const zeroWidthSpan = stringNode.querySelector<HTMLElement>('[data-slate-zero-width]');
+    const visibleText = Array.from(stringNode.childNodes)
+        .filter(child => child !== zeroWidthSpan)
+        .map(child => child.textContent || '')
+        .join('');
+    if (visibleText !== text) {
+        Array.from(stringNode.childNodes)
+            .filter(child => child !== zeroWidthSpan)
+            .forEach(child => child.remove());
+        stringNode.insertBefore(document.createTextNode(text), zeroWidthSpan);
+    }
+    if (zeroWidthSpan && zeroWidthSpan.textContent !== '\uFEFF') {
+        zeroWidthSpan.textContent = '\uFEFF';
     }
     return stringNode;
 };

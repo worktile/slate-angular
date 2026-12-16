@@ -23,7 +23,7 @@ import { direction } from 'direction';
 import { isKeyHotkey } from 'is-hotkey';
 import { debounceTime, filter, Subject, tap } from 'rxjs';
 import scrollIntoView from 'scroll-into-view-if-needed';
-import { Descendant, Editor, Element, Node, NodeEntry, Path, Point, Range, Selection, Text as SlateText, Transforms } from 'slate';
+import { Descendant, Editor, Element, Node, NodeEntry, Path, PathRef, Point, Range, Selection, Text as SlateText, Transforms } from 'slate';
 import {
     DOMElement,
     DOMRange,
@@ -85,6 +85,7 @@ import {
 } from '../../utils/virtual-scroll';
 import { SlateChildrenContext, SlateViewContext } from '../../view/context';
 import { ListRender, updatePreRenderingElementWidth } from '../../view/render/list-render';
+import { TEXT_TO_LEAVES_RENDER } from '../../utils/weak-maps';
 
 // not correctly clipboardData on beforeinput
 const forceOnDOMPaste = IS_SAFARI;
@@ -127,8 +128,11 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
      * compositionend must discard browser-committed text instead of inserting it into Slate.
      */
     private compositionAborted = false;
-    /** Path of the text node where composition was aborted; used to restore DOM when model is unchanged. */
-    private abortedCompositionPath: Path | null = null;
+    /** Tracks the text node where composition was aborted across collaborative path changes. */
+    private abortedCompositionRef: PathRef | null = null;
+    private abortedCompositionRestoreTimer: ReturnType<typeof setTimeout> | null = null;
+    private abortedCompositionRestoreGeneration = 0;
+    private forceRenderCompositionTimer: ReturnType<typeof setTimeout> | null = null;
     isDraggingInternally = false;
     isUpdatingSelection = false;
     latestElement = null as DOMElement | null;
@@ -304,10 +308,12 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             }
             this.render();
             // Only restore when composition was aborted; avoid touching decorate leaves on normal readonly toggles.
-            if (this.abortedCompositionPath) {
+            if (this.abortedCompositionRef?.current) {
                 this.restoreAbortedCompositionDom();
             }
-            this.toSlateSelection();
+            if (!this.readonly) {
+                this.toSlateSelection();
+            }
         }
     }
 
@@ -316,13 +322,15 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
      * Incomplete composition characters must not be committed to Slate on the later compositionend.
      */
     private abortComposition() {
+        this.clearCompositionTimers();
         if (!this.isComposing) {
             return;
         }
         this.compositionAborted = true;
         this.isComposing = false;
         if (this.editor.selection?.anchor) {
-            this.abortedCompositionPath = this.editor.selection.anchor.path;
+            this.abortedCompositionRef?.unref();
+            this.abortedCompositionRef = Editor.pathRef(this.editor, this.editor.selection.anchor.path);
         }
         if (this.editor.selection && Range.isExpanded(this.editor.selection)) {
             Transforms.collapse(this.editor, { edge: 'focus' });
@@ -332,10 +340,10 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     /**
      * Browser may leave incomplete IME characters in the middle of a text DOM node.
      * forceRender/render won't rewrite them when Slate text is unchanged (memoized), so reset DOM from model.
-     * Keep abortedCompositionPath until compositionAborted is cleared so delayed compositionend can restore again.
+     * Keep the path ref until compositionAborted is cleared so delayed compositionend can restore again.
      */
     private restoreAbortedCompositionDom(fallbackPath?: Path | null) {
-        const path = this.abortedCompositionPath ?? fallbackPath ?? null;
+        const path = this.abortedCompositionRef?.current ?? fallbackPath ?? null;
         if (!path) {
             return;
         }
@@ -344,8 +352,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             if (!SlateText.isText(node)) {
                 return;
             }
-            const textDom = AngularEditor.toDOMNode(this.editor, node);
-            restoreStringDomsToText(textDom, node.text);
+            TEXT_TO_LEAVES_RENDER.get(node)?.syncDOM();
         } catch {
             // Path may be invalid after remote sync; ignore.
         }
@@ -357,8 +364,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
      * then the DOM selection.
      */
     private resolveAbortedCompositionPath(event: { getTargetRanges?: () => DOMStaticRange[] }): Path | null {
-        if (this.abortedCompositionPath) {
-            return this.abortedCompositionPath;
+        if (this.abortedCompositionRef?.current) {
+            return this.abortedCompositionRef.current;
         }
         const candidates: (DOMStaticRange | DOMSelection)[] = [];
         try {
@@ -392,14 +399,40 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
      * so restore on the next macrotask, after those DOM updates.
      */
     private scheduleAbortedCompositionDomRestore(path: Path | null) {
-        setTimeout(() => {
+        if (this.abortedCompositionRestoreTimer) {
+            clearTimeout(this.abortedCompositionRestoreTimer);
+        }
+        const generation = ++this.abortedCompositionRestoreGeneration;
+        this.abortedCompositionRestoreTimer = setTimeout(() => {
+            this.abortedCompositionRestoreTimer = null;
+            if (generation !== this.abortedCompositionRestoreGeneration || (!this.compositionAborted && !this.readonly)) {
+                return;
+            }
             this.restoreAbortedCompositionDom(path);
+            const root = AngularEditor.findDocumentOrShadowRoot(this.editor);
+            if (!this.readonly && root.activeElement === EDITOR_TO_ELEMENT.get(this.editor)) {
+                this.toNativeSelection(false);
+            }
         }, 0);
     }
 
+    private clearCompositionTimers() {
+        this.abortedCompositionRestoreGeneration++;
+        if (this.abortedCompositionRestoreTimer) {
+            clearTimeout(this.abortedCompositionRestoreTimer);
+            this.abortedCompositionRestoreTimer = null;
+        }
+        if (this.forceRenderCompositionTimer) {
+            clearTimeout(this.forceRenderCompositionTimer);
+            this.forceRenderCompositionTimer = null;
+        }
+    }
+
     private clearAbortedComposition() {
+        this.clearCompositionTimers();
+        this.abortedCompositionRef?.unref();
+        this.abortedCompositionRef = null;
         this.compositionAborted = false;
-        this.abortedCompositionPath = null;
         this.isComposing = false;
     }
 
@@ -1246,7 +1279,11 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             if (!this.editor.selection?.anchor) {
                 this.abortComposition();
             } else {
-                setTimeout(() => {
+                if (this.forceRenderCompositionTimer) {
+                    clearTimeout(this.forceRenderCompositionTimer);
+                }
+                this.forceRenderCompositionTimer = setTimeout(() => {
+                    this.forceRenderCompositionTimer = null;
                     try {
                         const selection = this.editor.selection;
                         if (!selection?.anchor) {
@@ -1593,9 +1630,22 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         const { inputType: type } = event;
         const data = event.dataTransfer || event.data || undefined;
         // COMPAT: Safari finishes an interrupted IME composition with beforeinput `deleteCompositionText`.
-        if (type === 'deleteCompositionText' && (this.compositionAborted || this.readonly)) {
+        if (
+            type === 'deleteCompositionText' &&
+            (this.compositionAborted || this.readonly) &&
+            AngularEditor.hasTarget(editor, event.target) &&
+            !isTargetInsideVoid(editor, event.target)
+        ) {
             this.scheduleAbortedCompositionDomRestore(this.resolveAbortedCompositionPath(event));
             return;
+        }
+        if (
+            !this.readonly &&
+            this.compositionAborted &&
+            (type === 'insertText' || type.startsWith('deleteContent'))
+        ) {
+            this.restoreAbortedCompositionDom();
+            this.clearAbortedComposition();
         }
         if (IS_ANDROID) {
             let targetRange: Range | null = null;
@@ -1914,7 +1964,11 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         // Interrupted composition (offline/readonly/remote): strip browser-committed DOM text and
         // do not insert into Slate, otherwise reconnect typing replaces those leftover characters
         // and selection/focus can jump.
-        if (this.compositionAborted || this.readonly) {
+        if (
+            (this.compositionAborted || this.readonly) &&
+            AngularEditor.hasTarget(this.editor, event.target) &&
+            !isTargetInsideVoid(this.editor, event.target)
+        ) {
             if (event.data) {
                 preventInsertFromComposition(event, this.editor);
             }
@@ -1922,11 +1976,11 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             if (this.compositionAborted && this.editor.selection && Range.isExpanded(this.editor.selection)) {
                 Transforms.collapse(this.editor, { edge: 'focus' });
             }
-            this.forceRender();
-            if (this.abortedCompositionPath) {
+            if (this.abortedCompositionRef?.current) {
                 this.restoreAbortedCompositionDom();
             }
             this.clearAbortedComposition();
+            this.forceRender();
             return;
         }
 
@@ -2428,6 +2482,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     //#endregion
 
     ngOnDestroy() {
+        this.clearAbortedComposition();
         this.editorResizeObserver?.disconnect();
         this.editorScrollContainerResizeObserver?.disconnect();
         NODE_TO_ELEMENT.delete(this.editor);
@@ -2530,31 +2585,5 @@ const preventInsertFromComposition = (event: Event, editor: AngularEditor) => {
     // End-of-text composition (legacy path).
     if (content.endsWith(insertText)) {
         textNode.splitText(textNode.length - insertText.length).remove();
-    }
-};
-
-/**
- * Reset slate string DOM nodes under a text element to the model text.
- * Needed when IME mutated DOM in the middle of a node and memoized render skips updates.
- * Only handles a single undecorated string leaf; multi-leaf decorate boundaries must not be rewritten here.
- */
-const restoreStringDomsToText = (textDom: HTMLElement, text: string) => {
-    const stringEls = Array.from(textDom.querySelectorAll<HTMLElement>('[data-slate-string="true"]')).filter(
-        el => !el.hasAttribute('data-slate-zero-width')
-    );
-    if (stringEls.length !== 1) {
-        return;
-    }
-
-    const el = stringEls[0];
-    if (el.textContent === text) {
-        return;
-    }
-    const zeroSpan = Array.from(el.children).find(
-        child => child.hasAttribute('data-slate-zero-width') || !!(child as HTMLElement).querySelector?.('[data-slate-zero-width]')
-    ) as HTMLElement | undefined;
-    el.textContent = text;
-    if (zeroSpan) {
-        el.appendChild(zeroSpan);
     }
 };
