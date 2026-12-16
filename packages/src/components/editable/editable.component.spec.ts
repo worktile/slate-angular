@@ -16,7 +16,8 @@ describe('Editable Component', () => {
 
     it('should discard interrupted composition and insert the first key at the restored caret', fakeAsync(() => {
         component.value = [{ type: 'paragraph', children: [{ text: 'hello world' }] }];
-        component.generateDecorate('world');
+        component.decorate = ([, path]) =>
+            path.length === 0 ? [{ anchor: { path: [0, 0], offset: 6 }, focus: { path: [0, 0], offset: 11 }, highlight: true }] : [];
         fixture.detectChanges();
         flush();
         fixture.detectChanges();
@@ -24,6 +25,9 @@ describe('Editable Component', () => {
         const editor = component.editor;
         const host = AngularEditor.toDOMNode(editor, editor);
         const string = () => host.querySelector('[data-slate-string]')!;
+        const originalString = string();
+        const originalText = originalString.firstChild;
+        const decoratedLeaf = host.querySelector('.testing-leaf')!;
         const selection = document.getSelection()!;
         Transforms.select(editor, { path: [0, 0], offset: 5 });
         AngularEditor.focus(editor);
@@ -41,7 +45,10 @@ describe('Editable Component', () => {
         expect(host.getAttribute('contenteditable')).toBe('false');
         expect(host.textContent).toBe('hello world');
         expect(Editor.string(editor, [])).toBe('hello world');
-        expect(host.querySelector('.testing-leaf')!.textContent).toBe('world');
+        expect(string()).toBe(originalString);
+        expect(string().firstChild).toBe(originalText);
+        expect(host.querySelector('.testing-leaf')).toBe(decoratedLeaf);
+        expect(decoratedLeaf.textContent).toBe('world');
 
         component.readonly = false;
         fixture.detectChanges();
@@ -63,6 +70,7 @@ describe('Editable Component', () => {
         host.dispatchEvent(new CompositionEvent('compositionend', { data: '你', bubbles: true }));
         expect(staleCommit.defaultPrevented).toBeTrue();
         expect(host.textContent).toBe('hello world');
+        expect(string().firstChild).toBe(originalText);
 
         host.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: '!', bubbles: true, cancelable: true }));
         flush();

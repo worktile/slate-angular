@@ -1,4 +1,4 @@
-import { LeafPosition, Text } from 'slate';
+import { Text } from 'slate';
 import { ComponentRef, EmbeddedViewRef, IterableDiffer, IterableDiffers, ViewContainerRef } from '@angular/core';
 import { ViewType } from '../../types/view';
 import { SlateLeafContext, SlateTextContext, SlateViewContext } from '../context';
@@ -6,8 +6,10 @@ import { createEmbeddedViewOrComponentOrFlavour, getRootNodes, mount, mountOnIte
 import { FlavourRef } from '../flavour/ref';
 import { DefaultLeafFlavour } from '../../components/leaf/leaf.flavour';
 
+export const TEXT_TO_LEAVES_RENDER = new WeakMap<Text, LeavesRender>();
+
 export class LeavesRender {
-    private decoratedLeaves!: { leaf: Text; position?: LeafPosition }[];
+    private text: Text | null = null;
     private views: (EmbeddedViewRef<any> | ComponentRef<any> | FlavourRef)[] = [];
     private contexts: SlateLeafContext[] = [];
     private viewTypes: ViewType[] = [];
@@ -21,30 +23,28 @@ export class LeavesRender {
     ) {}
 
     public initialize(context: SlateTextContext) {
+        this.registerText(context.text);
         const { decoratedLeaves, contexts } = this.getLeaves(context);
-        this.decoratedLeaves = decoratedLeaves;
         this.contexts = contexts;
-        this.decoratedLeaves.forEach((leaf, index) => {
-            const context = getContext(index, this.contexts);
+        contexts.forEach(context => {
             const viewType = getViewType(context, this.viewContext);
             const view = createEmbeddedViewOrComponentOrFlavour(viewType, context, this.viewContext, this.viewContainerRef);
             this.views.push(view);
-            this.contexts.push(context);
             this.viewTypes.push(viewType);
         });
         mount(this.views, null, this.getOutletParent(), this.getOutletElement());
         const newDiffers = this.viewContext.editor.injector.get(IterableDiffers);
-        this.differ = newDiffers.find(this.decoratedLeaves).create(trackBy(this.viewContext));
-        this.differ.diff(this.decoratedLeaves);
+        this.differ = newDiffers.find(decoratedLeaves).create(trackBy(this.viewContext));
+        this.differ.diff(decoratedLeaves);
     }
 
     public update(context: SlateTextContext) {
+        this.registerText(context.text);
         const { decoratedLeaves, contexts } = this.getLeaves(context);
         const outletParent = this.getOutletParent();
         const diffResult = this.differ.diff(decoratedLeaves);
         if (diffResult) {
             let firstRootNode = getRootNodes(this.views[0])[0];
-            const newContexts: SlateLeafContext[] = [];
             const newViewTypes: ViewType[] = [];
             const newViews: (EmbeddedViewRef<any> | ComponentRef<any> | FlavourRef)[] = [];
             diffResult.forEachItem(record => {
@@ -54,7 +54,6 @@ export class LeavesRender {
                 let view: EmbeddedViewRef<any> | ComponentRef<any> | FlavourRef;
                 if (record.previousIndex === null) {
                     view = createEmbeddedViewOrComponentOrFlavour(viewType, context, this.viewContext, this.viewContainerRef);
-                    newContexts.push(context);
                     newViews.push(view);
                     mountOnItemChange(record.currentIndex!, record.item, newViews, null, outletParent, firstRootNode, this.viewContext);
                 } else {
@@ -70,7 +69,6 @@ export class LeavesRender {
                         view = previousView;
                         updateContext(previousView, context, this.viewContext);
                     }
-                    newContexts.push(context);
                     newViews.push(view);
                 }
             });
@@ -83,8 +81,32 @@ export class LeavesRender {
             });
             this.viewTypes = newViewTypes;
             this.views = newViews;
-            this.contexts = newContexts;
-            this.decoratedLeaves = decoratedLeaves;
+        }
+        this.contexts = contexts;
+    }
+
+    public syncDOM() {
+        this.views.forEach((view, index) => {
+            const context = { ...this.contexts[index], syncDOM: true };
+            try {
+                updateContext(view, context, this.viewContext);
+            } finally {
+                context.syncDOM = false;
+            }
+        });
+    }
+
+    private registerText(text: Text) {
+        if (this.text !== text) {
+            this.unregisterText();
+            this.text = text;
+        }
+        TEXT_TO_LEAVES_RENDER.set(text, this);
+    }
+
+    private unregisterText() {
+        if (this.text && TEXT_TO_LEAVES_RENDER.get(this.text) === this) {
+            TEXT_TO_LEAVES_RENDER.delete(this.text);
         }
     }
 
@@ -104,6 +126,7 @@ export class LeavesRender {
     }
 
     public destroy() {
+        this.unregisterText();
         this.views.forEach(view => view.destroy());
     }
 }

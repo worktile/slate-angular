@@ -43,6 +43,7 @@ export interface SlateLeafContext {
     parent: Element;
     isLast: boolean;
     index: number;
+    syncDOM?: boolean;
 }
 
 export interface SlateElementAttributes {

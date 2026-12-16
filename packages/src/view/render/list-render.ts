@@ -304,34 +304,6 @@ export class ListRender {
         }
     }
 
-    public rebuildChild(child: Descendant): boolean {
-        const index = this.children.indexOf(child);
-        if (index < 0) {
-            return false;
-        }
-        const previousView = this.views[index];
-        const previousBlockCard = this.blockCards[index];
-        const [firstRootNode] = getRootNodes(previousView, previousBlockCard);
-        if (!firstRootNode?.parentNode) {
-            return false;
-        }
-
-        const view = createEmbeddedViewOrComponentOrFlavour(
-            this.viewTypes[index],
-            this.contexts[index],
-            this.viewContext,
-            this.viewContainerRef
-        );
-        const blockCard = createBlockCard(child, view, this.viewContext);
-        firstRootNode.replaceWith(...getRootNodes(view, blockCard));
-        previousView.destroy();
-        previousBlockCard?.destroy();
-        this.views[index] = view;
-        this.blockCards[index] = blockCard;
-        executeAfterViewInit(this.viewContext.editor);
-        return true;
-    }
-
     public destroy() {
         this.children.forEach((element, index) => {
             if (this.views[index]) {

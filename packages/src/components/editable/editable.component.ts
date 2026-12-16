@@ -84,7 +84,6 @@ import {
 import { HAS_BEFORE_INPUT_SUPPORT, IS_ANDROID, IS_CHROME, IS_FIREFOX, IS_SAFARI } from '../../utils/environment';
 import Hotkeys from '../../utils/hotkeys';
 import { restoreDom } from '../../utils/restore-dom';
-import { ELEMENT_TO_COMPONENT } from '../../utils/weak-maps';
 import {
     calcBusinessTop,
     calculateAccumulatedTopHeight,
@@ -101,8 +100,7 @@ import {
     VIRTUAL_TOP_HEIGHT_CLASS_NAME
 } from '../../utils/virtual-scroll';
 import { SlateChildrenContext, SlateViewContext } from '../../view/context';
-import { BaseElementComponent } from '../../view/base';
-import { BaseElementFlavour } from '../../view/flavour/element';
+import { TEXT_TO_LEAVES_RENDER } from '../../view/render/leaves-render';
 import { ListRender, updatePreRenderingElementWidth } from '../../view/render/list-render';
 
 // not correctly clipboardData on beforeinput
@@ -398,17 +396,23 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         if (!origin || !Editor.hasPath(this.editor, origin.path)) {
             return;
         }
-        const text = Node.descendant(this.editor, origin.path);
-        const parent = Node.parent(this.editor, origin.path);
-        const parentView = ELEMENT_TO_COMPONENT.get(parent);
-        const hasParentView = parentView instanceof BaseElementComponent || parentView instanceof BaseElementFlavour;
-        const child = hasParentView ? text : Node.descendant(this.editor, origin.path.slice(0, 1));
-        const renderer = hasParentView ? parentView.listRender : this.listRender;
+        const text = Node.get(this.editor, origin.path);
+        const renderer = SlateText.isText(text) && TEXT_TO_LEAVES_RENDER.get(text);
+        if (!renderer) {
+            return;
+        }
         const root = AngularEditor.findDocumentOrShadowRoot(this.editor);
         const selection = getSelection(root);
-        const oldElement = NODE_TO_ELEMENT.get(child);
-        const selectionInView = oldElement?.contains(selection?.anchorNode ?? null) || oldElement?.contains(selection?.focusNode ?? null);
-        if (renderer.rebuildChild(child) && selectionInView && !this.readonly && root.activeElement === this.elementRef.nativeElement) {
+        const { anchorNode, anchorOffset, focusNode, focusOffset } = selection ?? {};
+        const element = NODE_TO_ELEMENT.get(text);
+        const selectionInView = element?.contains(anchorNode ?? null) || element?.contains(focusNode ?? null);
+        renderer.syncDOM();
+        const selectionChanged =
+            selection?.anchorNode !== anchorNode ||
+            selection?.anchorOffset !== anchorOffset ||
+            selection?.focusNode !== focusNode ||
+            selection?.focusOffset !== focusOffset;
+        if (selectionInView && selectionChanged && !this.readonly && root.activeElement === this.elementRef.nativeElement) {
             this.toNativeSelection(false);
         }
     }
