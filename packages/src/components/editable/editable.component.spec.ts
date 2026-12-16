@@ -151,6 +151,37 @@ describe('Editable Component', () => {
         expect(editable.isComposing).toBeFalse();
     }));
 
+    it('should restore composing DOM when forceRender loses the Slate selection', fakeAsync(() => {
+        component.value = [
+            {
+                type: 'paragraph',
+                children: [{ text: 'hello world' }]
+            }
+        ];
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        const editable = component.editableComponent;
+        Transforms.select(component.editor, { path: [0, 0], offset: 5 });
+        const textDom = AngularEditor.toDOMNode(component.editor, SlateNode.get(component.editor, [0, 0])) as HTMLElement;
+        const stringEl = textDom.querySelector('[data-slate-string="true"]') as HTMLElement;
+        stringEl.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, composed: true }));
+        editable.isComposing = true;
+
+        // Simulate incomplete IME text left in the DOM, then a remote update clearing selection.
+        stringEl.textContent = 'hello拼音 world';
+        Transforms.deselect(component.editor);
+        editable.forceRender();
+        component.readonly = true;
+        flush();
+        fixture.detectChanges();
+
+        expect(editable.isComposing).toBeFalse();
+        expect(stringEl.textContent).toEqual('hello world');
+        expect(Editor.string(component.editor, [])).toEqual('hello world');
+    }));
+
     it('should clear focus and composing state when switching to readonly', fakeAsync(() => {
         fixture.detectChanges();
         flush();
@@ -187,6 +218,36 @@ describe('Editable Component', () => {
 
         expect(editable.isComposing).toBeFalse();
         expect(IS_FOCUSED.get(component.editor)).toBeFalsy();
+    }));
+
+    it('should keep a pending aborted composition restore when readonly blur fires', fakeAsync(() => {
+        component.value = [
+            {
+                type: 'paragraph',
+                children: [{ text: 'hello world' }]
+            }
+        ];
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        const editable = component.editableComponent;
+        Transforms.select(component.editor, { path: [0, 0], offset: 5 });
+        editable.isComposing = true;
+        component.readonly = true;
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        const textDom = AngularEditor.toDOMNode(component.editor, SlateNode.get(component.editor, [0, 0])) as HTMLElement;
+        const stringEl = textDom.querySelector('[data-slate-string="true"]') as HTMLElement;
+        stringEl.textContent = 'hello拼音 world';
+        (editable as any).scheduleAbortedCompositionDomRestore([0, 0]);
+        AngularEditor.toDOMNode(component.editor, component.editor).dispatchEvent(new FocusEvent('blur'));
+        flush();
+        fixture.detectChanges();
+
+        expect(stringEl.textContent).toEqual('hello world');
     }));
 
     it('should discard aborted compositionend text instead of inserting it', fakeAsync(() => {

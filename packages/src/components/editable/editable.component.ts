@@ -311,10 +311,10 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private abortComposition() {
-        this.clearCompositionTimers();
         if (!this.isComposing) {
             return;
         }
+        this.clearCompositionTimers();
         this.compositionAborted = true;
         this.isComposing = false;
         if (this.editor.selection?.anchor) {
@@ -1930,6 +1930,11 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             !isSelectionInsideVoid(this.editor) &&
             !this.isDOMEventHandled(event, this.compositionStart)
         ) {
+            const path = this.editor.selection?.anchor.path ?? this.resolveAbortedCompositionPath({});
+            if (path) {
+                this.abortedCompositionRef?.unref();
+                this.abortedCompositionRef = Editor.pathRef(this.editor, path);
+            }
             this.isComposing = true;
         }
         this.render();
@@ -1980,6 +1985,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             // so we need avoid repeat insertText by isComposing === true,
             this.isComposing = false;
         }
+        // A normal composition is complete; release the path captured at compositionstart.
+        this.clearAbortedComposition();
         this.render();
     }
 
