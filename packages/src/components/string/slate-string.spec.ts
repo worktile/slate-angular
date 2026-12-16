@@ -1,7 +1,7 @@
 import { ComponentFixture, fakeAsync, flush, TestBed } from '@angular/core/testing';
 import { AdvancedEditableComponent, configureBasicEditableTestingModule } from '../../testing';
-import { Editor, Node as SlateNode, Text as SlateText, Transforms } from 'slate';
-import { TEXT_TO_LEAVES_RENDER } from '../../view/render/leaves-render';
+import { Editor, Transforms } from 'slate';
+import { syncDOM } from './string-render';
 
 describe('String Render', () => {
     let component: AdvancedEditableComponent;
@@ -75,8 +75,7 @@ describe('String Render', () => {
 
         zeroWidthText.appendData('ni');
         editableText.append(document.createTextNode('discard'));
-        const node = SlateNode.get(component.editor, [0, 0]) as SlateText;
-        TEXT_TO_LEAVES_RENDER.get(node)!.syncDOM();
+        syncDOM(paragraphElement);
 
         expect(paragraphElement.querySelector('[editable-text]')).toBe(editableText);
         expect(editableText.firstChild).toBe(zeroWidthText);
@@ -98,8 +97,7 @@ describe('String Render', () => {
         const zeroWidthText = zeroWidthSpan.firstChild as Text;
         visibleText.appendData('ni');
         zeroWidthText.appendData('hao');
-        const node = SlateNode.get(component.editor, [0, 0]) as SlateText;
-        TEXT_TO_LEAVES_RENDER.get(node)!.syncDOM();
+        syncDOM(paragraphElement);
 
         expect(paragraphElement.querySelector('[editable-text]')).toBe(editableText);
         expect(editableText.firstChild).toBe(visibleText);

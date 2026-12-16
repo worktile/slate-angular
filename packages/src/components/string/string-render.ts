@@ -11,6 +11,12 @@ export enum StringType {
     'voidString' = 'voidString'
 }
 
+const stringRenderers = new WeakMap<Element, SlateStringRender>();
+
+export function syncDOM(textElement: Element) {
+    textElement.querySelectorAll('[editable-text]').forEach(span => stringRenderers.get(span)?.syncDOM());
+}
+
 export class SlateStringRender {
     nativeElement!: HTMLElement;
 
@@ -82,6 +88,7 @@ export class SlateStringRender {
     render() {
         this.type = this.getType();
         this.nativeElement = this.createStringNode(this.type);
+        stringRenderers.set(this.nativeElement, this);
         return this.nativeElement;
     }
 
@@ -109,22 +116,41 @@ export class SlateStringRender {
             const newNativeElement = this.createStringNode(type);
             this.nativeElement.replaceWith(newNativeElement);
             this.nativeElement = newNativeElement;
+            stringRenderers.set(newNativeElement, this);
             this.type = type;
             return;
         }
         if (this.type === StringType.normalString) {
-            if (this.nativeElement.textContent !== this.leaf.text) {
-                syncTextNode(this.nativeElement, this.leaf.text);
+            this.nativeElement.textContent = this.leaf.text;
+        }
+        if (this.type === StringType.compatibleString) {
+            updateCompatibleStringNode(this.nativeElement, this.leaf.text);
+        }
+    }
+
+    // Only interrupted compositions need to repair browser-owned text and zero-width markers.
+    syncDOM() {
+        const element = this.nativeElement;
+        if (isDOMText(element.firstChild)) {
+            const text = element.hasAttribute('data-slate-zero-width') ? '\uFEFF' : this.leaf.text;
+            if (element.firstChild.data !== text) {
+                element.firstChild.data = text;
             }
-        } else if (this.type === StringType.compatibleString) {
-            updateCompatibleStringNode(this.nativeElement, this.leaf.text, context.syncDOM);
-        } else if (context.syncDOM) {
-            // Normal updates leave browser-owned zero-width text alone during composition.
-            const lineBreak =
-                this.type === StringType.lineBreakEmptyString
-                    ? (this.nativeElement.querySelector(':scope > br') ?? this.nativeElement.ownerDocument.createElement('br'))
-                    : null;
-            syncTextNode(this.nativeElement, '\uFEFF', lineBreak);
+            if (this.type === StringType.normalString && element.childNodes.length === 1) {
+                return;
+            }
+        }
+        const marker = element.querySelector('[data-slate-zero-width]')?.firstChild;
+        if (isDOMText(marker) && marker.data !== '\uFEFF') {
+            marker.data = '\uFEFF';
+        }
+        // Some IMEs also insert temporary nodes. Use the normal renderer for malformed markup.
+        const expected = this.createStringNode(this.type);
+        while (element.childNodes.length > expected.childNodes.length) {
+            element.lastChild!.remove();
+        }
+        if (!element.isEqualNode(expected)) {
+            element.replaceChildren(...Array.from(expected.childNodes));
         }
     }
 
@@ -157,35 +183,21 @@ export const createCompatibleStringNode = (text: string) => {
     stringNode.setAttribute('data-slate-string', 'true');
     stringNode.textContent = text;
     stringNode.setAttribute('editable-text', '');
-    stringNode.appendChild(createZeroWidthSpan());
+    const zeroWidthSpan = document.createElement('span');
+    const zeroWidthSpace = getZeroTextNode();
+    zeroWidthSpan.setAttribute('data-slate-zero-width', '');
+    zeroWidthSpan.appendChild(zeroWidthSpace);
+    stringNode.appendChild(zeroWidthSpan);
     return stringNode;
 };
 
-const createZeroWidthSpan = () => {
-    const span = document.createElement('span');
-    span.setAttribute('data-slate-zero-width', '');
-    span.appendChild(getZeroTextNode());
-    return span;
-};
-
-export const updateCompatibleStringNode = (stringNode: HTMLSpanElement, text: string, syncDOM = false) => {
-    const zeroWidthSpan = stringNode.querySelector('span[data-slate-zero-width]') ?? createZeroWidthSpan();
-    syncTextNode(stringNode, text, zeroWidthSpan);
-    if (syncDOM) {
-        syncTextNode(zeroWidthSpan, '\uFEFF');
+export const updateCompatibleStringNode = (stringNode: HTMLSpanElement, text: string) => {
+    const zeroWidthSpan = stringNode.querySelector('span');
+    stringNode.textContent = text;
+    if (zeroWidthSpan) {
+        stringNode.appendChild(zeroWidthSpan);
     }
     return stringNode;
-};
-
-const syncTextNode = (element: Element, text: string, trailingElement: Element | null = null) => {
-    const firstChild = element.firstChild;
-    const textNode = isDOMText(firstChild) ? firstChild : element.ownerDocument.createTextNode(text);
-    if (textNode.data !== text) {
-        textNode.data = text;
-    }
-    if (textNode !== firstChild || textNode.nextSibling !== trailingElement || trailingElement?.nextSibling) {
-        element.replaceChildren(...(trailingElement ? [textNode, trailingElement] : [textNode]));
-    }
 };
 
 export const createLineBreakEmptyStringDOM = (elementStringLength: number) => {
