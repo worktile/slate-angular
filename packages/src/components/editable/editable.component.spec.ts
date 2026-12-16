@@ -14,6 +14,157 @@ describe('Editable Component', () => {
         component = fixture.componentInstance;
     }));
 
+    it('should discard interrupted composition and insert the first key at the restored caret', fakeAsync(() => {
+        component.value = [{ type: 'paragraph', children: [{ text: 'hello world' }] }];
+        component.generateDecorate('world');
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        const editor = component.editor;
+        const host = AngularEditor.toDOMNode(editor, editor);
+        const string = () => host.querySelector('[data-slate-string]')!;
+        const selection = document.getSelection()!;
+        Transforms.select(editor, { path: [0, 0], offset: 5 });
+        AngularEditor.focus(editor);
+        flush();
+        selection.collapse(string().firstChild!, 5);
+        host.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+        (string().firstChild as Text).insertData(5, 'ni');
+        selection.collapse(string().firstChild!, 7);
+
+        component.readonly = true;
+        fixture.detectChanges();
+        document.dispatchEvent(new Event('selectionchange'));
+        flush();
+
+        expect(host.getAttribute('contenteditable')).toBe('false');
+        expect(host.textContent).toBe('hello world');
+        expect(Editor.string(editor, [])).toBe('hello world');
+        expect(host.querySelector('.testing-leaf')!.textContent).toBe('world');
+
+        component.readonly = false;
+        fixture.detectChanges();
+        flush();
+        expect(document.activeElement).toBe(host);
+        expect(selection.anchorOffset).toBe(5);
+
+        // Simulate Safari applying a late, non-cancelable composition mutation.
+        host.dispatchEvent(new InputEvent('beforeinput', { inputType: 'deleteCompositionText', bubbles: true }));
+        (string().firstChild as Text).insertData(5, 'ni');
+        host.dispatchEvent(new InputEvent('input', { inputType: 'deleteCompositionText', bubbles: true }));
+        const staleCommit = new InputEvent('beforeinput', {
+            inputType: 'insertFromComposition',
+            data: '你',
+            bubbles: true,
+            cancelable: true
+        });
+        host.dispatchEvent(staleCommit);
+        host.dispatchEvent(new CompositionEvent('compositionend', { data: '你', bubbles: true }));
+        expect(staleCommit.defaultPrevented).toBeTrue();
+        expect(host.textContent).toBe('hello world');
+
+        host.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: '!', bubbles: true, cancelable: true }));
+        flush();
+        expect(Editor.string(editor, [])).toBe('hello! world');
+        expect(host.textContent).toBe('hello! world');
+
+        host.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+        host.dispatchEvent(
+            new InputEvent('beforeinput', { inputType: 'insertFromComposition', data: '好', bubbles: true, cancelable: true })
+        );
+        host.dispatchEvent(new CompositionEvent('compositionend', { data: '好', bubbles: true }));
+        flush();
+        expect(Editor.string(editor, [])).toBe('hello!好 world');
+    }));
+
+    it('should leave focus and text alone when the user moves to another editor while readonly', fakeAsync(() => {
+        component.value = [{ type: 'paragraph', children: [{ text: 'hello world' }] }];
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        const editor = component.editor;
+        const host = AngularEditor.toDOMNode(editor, editor);
+        Transforms.select(editor, { path: [0, 0], offset: 5 });
+        AngularEditor.focus(editor);
+        flush();
+        host.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+        component.readonly = true;
+        fixture.detectChanges();
+
+        const external = document.createElement('div');
+        external.contentEditable = 'true';
+        external.textContent = 'mini';
+        document.body.append(external);
+        try {
+            external.focus();
+            document.getSelection()!.collapse(external.firstChild!, 4);
+            component.readonly = false;
+            fixture.detectChanges();
+            host.dispatchEvent(new CompositionEvent('compositionend', { data: 'ni', bubbles: true }));
+            flush();
+            expect(document.activeElement).toBe(external);
+            expect(external.textContent).toBe('mini');
+            expect(Editor.string(editor, [])).toBe('hello world');
+        } finally {
+            external.remove();
+        }
+    }));
+
+    it('should keep the document readonly and resume ordinary editing with the saved selection', fakeAsync(() => {
+        component.value = [{ type: 'paragraph', children: [{ text: 'hello world' }] }];
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        const editor = component.editor;
+        const host = AngularEditor.toDOMNode(editor, editor);
+        Transforms.select(editor, {
+            anchor: { path: [0, 0], offset: 1 },
+            focus: { path: [0, 0], offset: 4 }
+        });
+        AngularEditor.focus(editor);
+        flush();
+
+        component.readonly = true;
+        fixture.detectChanges();
+        host.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+        host.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+        flush();
+        expect(Editor.string(editor, [])).toBe('hello world');
+
+        component.readonly = false;
+        fixture.detectChanges();
+        flush();
+        expect(document.activeElement).toBe(host);
+        host.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: '!', bubbles: true, cancelable: true }));
+        flush();
+        expect(Editor.string(editor, [])).toBe('h!o world');
+    }));
+
+    it('should recover the composing text when the Slate selection is cleared before a render', fakeAsync(() => {
+        component.value = [{ type: 'paragraph', children: [{ text: 'hello world' }] }];
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        const editor = component.editor;
+        const host = AngularEditor.toDOMNode(editor, editor);
+        Transforms.select(editor, { path: [0, 0], offset: 5 });
+        AngularEditor.focus(editor);
+        flush();
+        host.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+        host.querySelector('[data-slate-string]')!.textContent = 'helloni world';
+        Transforms.deselect(editor);
+        component.editableComponent.forceRender();
+        flush();
+
+        expect(component.editableComponent.isComposing).toBeFalse();
+        expect(host.textContent).toBe('hello world');
+        expect(Editor.string(editor, [])).toBe('hello world');
+    }));
+
     it('decorate', fakeAsync(() => {
         fixture.detectChanges();
         flush();
