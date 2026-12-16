@@ -123,12 +123,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     private destroy$ = new Subject();
 
     isComposing = false;
-    /**
-     * Set when IME composition is interrupted (offline/readonly/remote render) before compositionend.
-     * compositionend must discard browser-committed text instead of inserting it into Slate.
-     */
+    
     private compositionAborted = false;
-    /** Tracks the text node where composition was aborted across collaborative path changes. */
     private abortedCompositionRef: PathRef | null = null;
     private abortedCompositionRestoreTimer: ReturnType<typeof setTimeout> | null = null;
     private abortedCompositionRestoreGeneration = 0;
@@ -300,14 +296,11 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         const readonlyChange = simpleChanges['readonly'];
         if (readonlyChange) {
             IS_READ_ONLY.set(this.editor, this.readonly);
-            // Offline flips the editor to readonly and may interrupt IME without compositionend/blur;
-            // abort composing and clear focus so reconnect can accept input and programmatic focus again.
             if (this.readonly) {
                 this.abortComposition();
                 IS_FOCUSED.delete(this.editor);
             }
             this.render();
-            // Only restore when composition was aborted; avoid touching decorate leaves on normal readonly toggles.
             if (this.abortedCompositionRef?.current) {
                 this.restoreAbortedCompositionDom();
             }
@@ -317,10 +310,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         }
     }
 
-    /**
-     * Mark in-flight IME as aborted and normalize selection.
-     * Incomplete composition characters must not be committed to Slate on the later compositionend.
-     */
     private abortComposition() {
         this.clearCompositionTimers();
         if (!this.isComposing) {
@@ -337,11 +326,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         }
     }
 
-    /**
-     * Browser may leave incomplete IME characters in the middle of a text DOM node.
-     * forceRender/render won't rewrite them when Slate text is unchanged (memoized), so reset DOM from model.
-     * Keep the path ref until compositionAborted is cleared so delayed compositionend can restore again.
-     */
     private restoreAbortedCompositionDom(fallbackPath?: Path | null) {
         const path = this.abortedCompositionRef?.current ?? fallbackPath ?? null;
         if (!path) {
@@ -1273,9 +1257,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             // At this time, the following matching conditions are met, assign isComposing to false, and the status is wrong
             // this time condition is true and isComposing is assigned false
             // Therefore, need to wait for the composition input text to be rendered before performing condition matching
-            // Offline/reconnect or remote updates may clear selection and tear down the composing DOM before
-            // compositionend fires; never read selection.anchor without a null check, and abort composition on failure
-            // so keydown/selection sync are not stuck and incomplete IME text is not committed later.
             if (!this.editor.selection?.anchor) {
                 this.abortComposition();
             } else {
@@ -1820,8 +1801,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMBlur(event: FocusEvent) {
-        // Switching to readonly (e.g. offline) removes contenteditable and often fires blur after
-        // composition is interrupted; still abort composing and clear focus so reconnect can focus again.
         if (this.readonly) {
             this.abortComposition();
             IS_FOCUSED.delete(this.editor);
@@ -1961,9 +1940,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMCompositionEnd(event: CompositionEvent) {
-        // Interrupted composition (offline/readonly/remote): strip browser-committed DOM text and
-        // do not insert into Slate, otherwise reconnect typing replaces those leftover characters
-        // and selection/focus can jump.
         if (
             (this.compositionAborted || this.readonly) &&
             AngularEditor.hasTarget(this.editor, event.target) &&
@@ -1972,7 +1948,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             if (event.data) {
                 preventInsertFromComposition(event, this.editor);
             }
-            // Only normalize selection for an aborted composition; readonly alone must keep expanded ranges.
             if (this.compositionAborted && this.editor.selection && Range.isExpanded(this.editor.selection)) {
                 Transforms.collapse(this.editor, { edge: 'focus' });
             }
@@ -2575,14 +2550,12 @@ const preventInsertFromComposition = (event: Event, editor: AngularEditor) => {
     const content = textNode.textContent || '';
     const offset = domSelection.anchorOffset;
 
-    // Mid-text composition: cursor is usually after the composed segment.
     if (offset >= insertText.length && content.slice(offset - insertText.length, offset) === insertText) {
         textNode.splitText(offset);
         textNode.splitText(offset - insertText.length).remove();
         return;
     }
 
-    // End-of-text composition (legacy path).
     if (content.endsWith(insertText)) {
         textNode.splitText(textNode.length - insertText.length).remove();
     }
