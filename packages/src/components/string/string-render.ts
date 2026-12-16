@@ -130,13 +130,22 @@ export class SlateStringRender {
                       ? this.nativeElement
                       : this.nativeElement.querySelector<HTMLElement>('[data-slate-zero-width]');
             if (zeroWidthElement) {
-                const textNode = Array.from(zeroWidthElement.childNodes).find(child => child.nodeType === 3);
+                const childNodes = Array.from(zeroWidthElement.childNodes);
+                let textNode = childNodes.find(child => child.nodeType === 3);
                 if (textNode) {
                     if (textNode.textContent !== '\uFEFF') {
                         textNode.textContent = '\uFEFF';
                     }
                 } else {
-                    zeroWidthElement.insertBefore(document.createTextNode('\uFEFF'), zeroWidthElement.firstChild);
+                    textNode = document.createTextNode('\uFEFF');
+                }
+                childNodes.forEach(child => {
+                    if (child !== textNode && child.nodeName !== 'BR') {
+                        child.remove();
+                    }
+                });
+                if (zeroWidthElement.firstChild !== textNode) {
+                    zeroWidthElement.insertBefore(textNode, zeroWidthElement.firstChild);
                 }
             }
         }

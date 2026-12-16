@@ -1,6 +1,8 @@
 import { ComponentFixture, fakeAsync, flush, TestBed } from '@angular/core/testing';
 import { AdvancedEditableComponent, configureBasicEditableTestingModule } from '../../testing';
-import { Editor, Transforms } from 'slate';
+import { Editor, Element, Text, Transforms } from 'slate';
+import { SlateLeafContext, SlateViewContext } from '../../view/context';
+import { SlateStringRender } from './string-render';
 
 describe('String Render', () => {
     let component: AdvancedEditableComponent;
@@ -69,6 +71,29 @@ describe('String Render', () => {
         expect(editableText.childNodes.length).toEqual(2);
         expect(editableText.firstChild!.textContent).toEqual(`\uFEFF`);
         expect(editableText.lastElementChild!.tagName).toEqual(`BR`);
+    }));
+
+    it('should remove extra children from a zero-width string when updating', fakeAsync(() => {
+        const text = { text: '' } as Text;
+        const parent = { type: 'paragraph', children: [text] } as Element;
+        const context: SlateLeafContext = { leaf: text, text, parent, isLast: true, index: 0 };
+        const viewContext: SlateViewContext = {
+            editor: component.editor,
+            trackBy: () => '',
+            isStrictDecorate: false
+        };
+        const render = new SlateStringRender(context, viewContext);
+        const editableText = render.render();
+        editableText.appendChild(document.createTextNode('ni'));
+        const temporaryInline = document.createElement('span');
+        temporaryInline.textContent = 'pinyin';
+        editableText.appendChild(temporaryInline);
+
+        render.update(context, viewContext);
+
+        expect(editableText.childNodes.length).toEqual(2);
+        expect(editableText.firstChild!.textContent).toEqual('\uFEFF');
+        expect(editableText.lastElementChild!.tagName).toEqual('BR');
     }));
 
     it('should correctly render text when text transform text from empty string to non-empty string', fakeAsync(() => {

@@ -201,6 +201,12 @@ describe('Editable Component', () => {
     }));
 
     it('should clear focus and composing state on blur while readonly', fakeAsync(() => {
+        component.value = [
+            {
+                type: 'paragraph',
+                children: [{ text: 'hello world' }]
+            }
+        ];
         fixture.detectChanges();
         flush();
         fixture.detectChanges();
@@ -211,13 +217,18 @@ describe('Editable Component', () => {
         fixture.detectChanges();
 
         const editable = component.editableComponent;
+        Transforms.select(component.editor, { path: [0, 0], offset: 5 });
         editable.isComposing = true;
         IS_FOCUSED.set(component.editor, true);
+        const textDom = AngularEditor.toDOMNode(component.editor, SlateNode.get(component.editor, [0, 0])) as HTMLElement;
+        const stringEl = textDom.querySelector('[data-slate-string="true"]') as HTMLElement;
+        stringEl.textContent = 'hello拼音 world';
         const editorElement = AngularEditor.toDOMNode(component.editor, component.editor);
         editorElement.dispatchEvent(new FocusEvent('blur'));
 
         expect(editable.isComposing).toBeFalse();
         expect(IS_FOCUSED.get(component.editor)).toBeFalsy();
+        expect(stringEl.textContent).toBe('hello world');
     }));
 
     it('should keep a pending aborted composition restore when readonly blur fires', fakeAsync(() => {
@@ -243,7 +254,9 @@ describe('Editable Component', () => {
         const stringEl = textDom.querySelector('[data-slate-string="true"]') as HTMLElement;
         stringEl.textContent = 'hello拼音 world';
         (editable as any).scheduleAbortedCompositionDomRestore([0, 0]);
+        const restoreTimer = (editable as any).abortedCompositionRestoreTimer;
         AngularEditor.toDOMNode(component.editor, component.editor).dispatchEvent(new FocusEvent('blur'));
+        expect((editable as any).abortedCompositionRestoreTimer).toBe(restoreTimer);
         flush();
         fixture.detectChanges();
 
@@ -270,6 +283,39 @@ describe('Editable Component', () => {
         fixture.detectChanges();
 
         expect(Editor.string(component.editor, [])).toEqual(before);
+    }));
+
+    it('should restore aborted composition DOM on compositionend without a saved path', fakeAsync(() => {
+        component.value = [
+            {
+                type: 'paragraph',
+                children: [{ text: 'hello world' }]
+            }
+        ];
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        const editable = component.editableComponent;
+        Transforms.select(component.editor, { path: [0, 0], offset: 5 });
+        editable.isComposing = true;
+        component.readonly = true;
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        (editable as any).abortedCompositionRef?.unref();
+        (editable as any).abortedCompositionRef = null;
+        const textDom = AngularEditor.toDOMNode(component.editor, SlateNode.get(component.editor, [0, 0])) as HTMLElement;
+        const stringEl = textDom.querySelector('[data-slate-string="true"]') as HTMLElement;
+        stringEl.textContent = 'hello拼音 world';
+
+        AngularEditor.toDOMNode(component.editor, component.editor).dispatchEvent(
+            new CompositionEvent('compositionend', { data: '拼音', bubbles: true })
+        );
+
+        expect(stringEl.textContent).toBe('hello world');
+        expect(Editor.string(component.editor, [])).toBe('hello world');
         expect(editable.isComposing).toBeFalse();
     }));
 
@@ -634,6 +680,122 @@ describe('Editable Component', () => {
         expect(control.textContent).toBe('void control');
     }));
 
+    it('should not clear aborted composition for beforeinput from a void control', fakeAsync(() => {
+        const originalIsVoid = component.editor.isVoid;
+        component.editor.isVoid = (element: any) => element.type === 'image' || originalIsVoid(element);
+        component.value = [
+            { type: 'paragraph', children: [{ text: 'hello world' }] },
+            { type: 'image', children: [{ text: '' }] }
+        ];
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        const editable = component.editableComponent;
+        Transforms.select(component.editor, { path: [0, 0], offset: 5 });
+        (editable as any).compositionAborted = true;
+        spyOn(editable as any, 'isDOMEventHandled').and.returnValue(true);
+        const stringDom = AngularEditor.toDOMNode(component.editor, SlateNode.get(component.editor, [0, 0])) as HTMLElement;
+        const stringEl = stringDom.querySelector('[data-slate-string="true"]') as HTMLElement;
+        stringEl.textContent = 'helloXXworld';
+        const voidElement = AngularEditor.toDOMNode(component.editor, SlateNode.get(component.editor, [1])) as HTMLElement;
+        const control = document.createElement('button');
+        voidElement.appendChild(control);
+
+        control.dispatchEvent(
+            new InputEvent('beforeinput', {
+                inputType: 'insertText',
+                data: '!',
+                bubbles: true,
+                cancelable: true
+            })
+        );
+
+        expect((editable as any).compositionAborted).toBeTrue();
+        expect(stringEl.textContent).toBe('helloXXworld');
+    }));
+
+    it('should keep an interrupted composition restore pending for compositionstart inside a void', fakeAsync(() => {
+        const originalIsVoid = component.editor.isVoid;
+        component.editor.isVoid = (element: any) => element.type === 'image' || originalIsVoid(element);
+        component.value = [
+            { type: 'paragraph', children: [{ text: 'hello world' }] },
+            { type: 'image', children: [{ text: '' }] }
+        ];
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        const editable = component.editableComponent;
+        Transforms.select(component.editor, { path: [0, 0], offset: 5 });
+        editable.isComposing = true;
+        component.readonly = true;
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+        component.readonly = false;
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+        Transforms.select(component.editor, { path: [0, 0], offset: 5 });
+        AngularEditor.focus(component.editor);
+
+        const textDom = AngularEditor.toDOMNode(component.editor, SlateNode.get(component.editor, [0, 0])) as HTMLElement;
+        const stringEl = textDom.querySelector('[data-slate-string="true"]') as HTMLElement;
+        stringEl.textContent = 'helloXXworld';
+        (editable as any).compositionAborted = true;
+        (editable as any).scheduleAbortedCompositionDomRestore([0, 0]);
+
+        const voidElement = AngularEditor.toDOMNode(component.editor, SlateNode.get(component.editor, [1])) as HTMLElement;
+        const control = document.createElement('button');
+        voidElement.appendChild(control);
+        control.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+
+        expect((editable as any).abortedCompositionRestoreTimer).toBeTruthy();
+        flush();
+
+        expect(stringEl.textContent).toBe('hello world');
+    }));
+
+    it('should restore interrupted composition DOM before starting a new composition', fakeAsync(() => {
+        component.value = [{ type: 'paragraph', children: [{ text: 'hello world' }] }];
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        const editable = component.editableComponent;
+        Transforms.select(component.editor, { path: [0, 0], offset: 5 });
+        AngularEditor.focus(component.editor);
+        editable.isComposing = true;
+        component.readonly = true;
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+        component.readonly = false;
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+        Transforms.select(component.editor, { path: [0, 0], offset: 5 });
+        AngularEditor.focus(component.editor);
+
+        const textDom = AngularEditor.toDOMNode(component.editor, SlateNode.get(component.editor, [0, 0])) as HTMLElement;
+        const stringEl = textDom.querySelector('[data-slate-string="true"]') as HTMLElement;
+        stringEl.textContent = 'helloXXworld';
+        stringEl.dispatchEvent(
+            new InputEvent('beforeinput', {
+                inputType: 'deleteCompositionText',
+                bubbles: true,
+                cancelable: true
+            })
+        );
+
+        stringEl.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+
+        expect(stringEl.textContent).toBe('hello world');
+        expect((editable as any).abortedCompositionRestoreTimer).toBeNull();
+        expect(editable.isComposing).toBeTrue();
+    }));
+
     it('should clear interrupted IME DOM before accepting Safari insertText after deleteCompositionText', fakeAsync(() => {
         component.value = [
             {
@@ -688,6 +850,64 @@ describe('Editable Component', () => {
 
         expect(Editor.string(component.editor, [])).toEqual('hello! world');
         expect(stringEl.textContent).toEqual('hello! world');
+    }));
+
+    it('should restore interrupted composition DOM for ordinary beforeinput types without a saved path', fakeAsync(() => {
+        component.value = [{ type: 'paragraph', children: [{ text: 'hello world' }] }];
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        const editable = component.editableComponent;
+        Transforms.select(component.editor, { path: [0, 0], offset: 5 });
+        AngularEditor.focus(component.editor);
+        const textDom = AngularEditor.toDOMNode(component.editor, SlateNode.get(component.editor, [0, 0])) as HTMLElement;
+        const stringEl = textDom.querySelector('[data-slate-string="true"]') as HTMLElement;
+        spyOn(editable as any, 'isDOMEventHandled').and.returnValue(true);
+
+        for (const inputType of [
+            'insertParagraph',
+            'insertFromPaste',
+            'deleteWordBackward',
+            'deleteByCut',
+            'formatBold',
+            'historyUndo'
+        ]) {
+            (editable as any).compositionAborted = true;
+            (editable as any).abortedCompositionRef = null;
+            stringEl.textContent = 'helloXXworld';
+            stringEl.dispatchEvent(
+                new InputEvent('beforeinput', {
+                    inputType,
+                    bubbles: true,
+                    cancelable: true
+                })
+            );
+
+            expect(stringEl.textContent).withContext(inputType).toBe('hello world');
+            expect((editable as any).compositionAborted).withContext(inputType).toBeFalse();
+        }
+    }));
+
+    it('should resolve an interrupted composition path when ShadowRoot has no getSelection', fakeAsync(() => {
+        component.value = [
+            {
+                type: 'paragraph',
+                children: [{ text: 'hello world' }]
+            }
+        ];
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+        Transforms.select(component.editor, { path: [0, 0], offset: 5 });
+
+        const shadowRoot = document.createElement('div').attachShadow({ mode: 'open' });
+        Object.defineProperty(shadowRoot, 'getSelection', { configurable: true, value: undefined });
+        const findRootSpy = spyOn(AngularEditor, 'findDocumentOrShadowRoot').and.returnValue(shadowRoot);
+        const path = (component.editableComponent as any).resolveAbortedCompositionPath({});
+        findRootSpy.and.callThrough();
+
+        expect(path).toEqual([0, 0]);
     }));
 
     it('should update placeholder text when reset plaeceholder parameter', fakeAsync(() => {

@@ -57,6 +57,7 @@ import {
     EDITOR_TO_VIRTUAL_SCROLL_SELECTION,
     ELEMENT_KEY_TO_HEIGHTS,
     getBusinessTop,
+    getSelection,
     isDebug,
     isDebugScrollTop,
     isDecoratorRangeListEqual,
@@ -361,7 +362,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             // getTargetRanges may be unsupported; fall through to DOM selection.
         }
         const root = AngularEditor.findDocumentOrShadowRoot(this.editor);
-        const domSelection = (root as Document).getSelection();
+        const domSelection = getSelection(root);
         if (domSelection && domSelection.rangeCount > 0) {
             candidates.push(domSelection);
         }
@@ -1620,12 +1621,19 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             this.scheduleAbortedCompositionDomRestore(this.resolveAbortedCompositionPath(event));
             return;
         }
+        const isOrdinaryEditingInput =
+            (type.startsWith('insert') && type !== 'insertCompositionText' && type !== 'insertFromComposition') ||
+            (type.startsWith('delete') && type !== 'deleteCompositionText' && type !== 'deleteByComposition') ||
+            type.startsWith('format') ||
+            type.startsWith('history');
         if (
             !this.readonly &&
             this.compositionAborted &&
-            (type === 'insertText' || type.startsWith('deleteContent'))
+            isOrdinaryEditingInput &&
+            AngularEditor.hasEditableTarget(editor, event.target) &&
+            !isTargetInsideVoid(editor, event.target)
         ) {
-            this.restoreAbortedCompositionDom();
+            this.restoreAbortedCompositionDom(this.resolveAbortedCompositionPath(event));
             this.clearAbortedComposition();
         }
         if (IS_ANDROID) {
@@ -1802,7 +1810,10 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
     private onDOMBlur(event: FocusEvent) {
         if (this.readonly) {
-            this.abortComposition();
+            if (this.isComposing) {
+                this.abortComposition();
+                this.restoreAbortedCompositionDom();
+            }
             IS_FOCUSED.delete(this.editor);
             return;
         }
@@ -1916,7 +1927,16 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMCompositionStart(event: CompositionEvent) {
-        this.clearAbortedComposition();
+        if (
+            !this.readonly &&
+            AngularEditor.hasEditableTarget(this.editor, event.target) &&
+            !isTargetInsideVoid(this.editor, event.target)
+        ) {
+            if (this.compositionAborted || this.abortedCompositionRestoreTimer) {
+                this.restoreAbortedCompositionDom(this.resolveAbortedCompositionPath({}));
+            }
+            this.clearAbortedComposition();
+        }
         const { selection } = this.editor;
         if (selection) {
             // solve the problem of cross node Chinese input
@@ -1956,9 +1976,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             if (this.compositionAborted && this.editor.selection && Range.isExpanded(this.editor.selection)) {
                 Transforms.collapse(this.editor, { edge: 'focus' });
             }
-            if (this.abortedCompositionRef?.current) {
-                this.restoreAbortedCompositionDom();
-            }
+            this.restoreAbortedCompositionDom(this.resolveAbortedCompositionPath({}));
             this.clearAbortedComposition();
             this.forceRender();
             return;
