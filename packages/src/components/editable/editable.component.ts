@@ -343,11 +343,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         }
     }
 
-    /**
-     * Safari ends an interrupted composition with beforeinput `deleteCompositionText` (often without compositionend).
-     * Locate the text node holding the leftover composition text: recorded aborted path, then the event target range,
-     * then the DOM selection.
-     */
     private resolveAbortedCompositionPath(event: { getTargetRanges?: () => DOMStaticRange[] }): Path | null {
         if (this.abortedCompositionRef?.current) {
             return this.abortedCompositionRef.current;
@@ -379,10 +374,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         return this.editor.selection?.anchor.path ?? null;
     }
 
-    /**
-     * Safari may mutate the DOM after beforeinput is dispatched, and may follow with insertFromComposition,
-     * so restore on the next macrotask, after those DOM updates.
-     */
     private scheduleAbortedCompositionDomRestore(path: Path | null) {
         if (this.abortedCompositionRestoreTimer) {
             clearTimeout(this.abortedCompositionRestoreTimer);
