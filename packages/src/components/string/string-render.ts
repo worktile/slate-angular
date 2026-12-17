@@ -1,7 +1,7 @@
 import { SlateLeafContext } from '../../view/context';
 import { SlateViewContext } from '../../view/context';
 import { Text, Node } from 'slate';
-import { getZeroTextNode } from '../../utils/dom';
+import { getZeroTextNode, isDOMText } from '../../utils/dom';
 
 export enum StringType {
     'normalString' = 'normalString',
@@ -9,6 +9,12 @@ export enum StringType {
     'normalEmptyText' = 'normalEmptyText',
     'compatibleString' = 'compatibleString',
     'voidString' = 'voidString'
+}
+
+const stringRenderers = new WeakMap<Element, SlateStringRender>();
+
+export function syncDOM(textElement: Element) {
+    textElement.querySelectorAll('[editable-text]').forEach(span => stringRenderers.get(span)?.syncDOM());
 }
 
 export class SlateStringRender {
@@ -82,6 +88,7 @@ export class SlateStringRender {
     render() {
         this.type = this.getType();
         this.nativeElement = this.createStringNode(this.type);
+        stringRenderers.set(this.nativeElement, this);
         return this.nativeElement;
     }
 
@@ -109,6 +116,7 @@ export class SlateStringRender {
             const newNativeElement = this.createStringNode(type);
             this.nativeElement.replaceWith(newNativeElement);
             this.nativeElement = newNativeElement;
+            stringRenderers.set(newNativeElement, this);
             this.type = type;
             return;
         }
@@ -117,6 +125,32 @@ export class SlateStringRender {
         }
         if (this.type === StringType.compatibleString) {
             updateCompatibleStringNode(this.nativeElement, this.leaf.text);
+        }
+    }
+
+    // Only interrupted compositions need to repair browser-owned text and zero-width markers.
+    syncDOM() {
+        const element = this.nativeElement;
+        if (isDOMText(element.firstChild)) {
+            const text = element.hasAttribute('data-slate-zero-width') ? '\uFEFF' : this.leaf.text;
+            if (element.firstChild.data !== text) {
+                element.firstChild.data = text;
+            }
+            if (this.type === StringType.normalString && element.childNodes.length === 1) {
+                return;
+            }
+        }
+        const marker = element.querySelector('[data-slate-zero-width]')?.firstChild;
+        if (isDOMText(marker) && marker.data !== '\uFEFF') {
+            marker.data = '\uFEFF';
+        }
+        // Some IMEs also insert temporary nodes. Use the normal renderer for malformed markup.
+        const expected = this.createStringNode(this.type);
+        while (element.childNodes.length > expected.childNodes.length) {
+            element.lastChild!.remove();
+        }
+        if (!element.isEqualNode(expected)) {
+            element.replaceChildren(...Array.from(expected.childNodes));
         }
     }
 

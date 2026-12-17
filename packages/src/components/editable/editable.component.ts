@@ -57,6 +57,7 @@ import {
     EDITOR_TO_VIRTUAL_SCROLL_SELECTION,
     ELEMENT_KEY_TO_HEIGHTS,
     getBusinessTop,
+    getSelection,
     isDebug,
     isDebugScrollTop,
     isDecoratorRangeListEqual,
@@ -84,6 +85,7 @@ import {
     VIRTUAL_TOP_HEIGHT_CLASS_NAME
 } from '../../utils/virtual-scroll';
 import { SlateChildrenContext, SlateViewContext } from '../../view/context';
+import { syncDOM } from '../string/string-render';
 import { ListRender, updatePreRenderingElementWidth } from '../../view/render/list-render';
 
 // not correctly clipboardData on beforeinput
@@ -98,7 +100,7 @@ class RemeasureConfig {
     selector: 'slate-editable',
     host: {
         class: 'slate-editable-container',
-        '[attr.contenteditable]': 'readonly ? undefined : true',
+        '[attr.contenteditable]': '!readonly',
         '[attr.role]': `readonly ? undefined : 'textbox'`,
         '[attr.spellCheck]': `!hasBeforeInputSupport ? false : spellCheck`,
         '[attr.autoCorrect]': `!hasBeforeInputSupport ? 'false' : autoCorrect`,
@@ -120,6 +122,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     context!: SlateChildrenContext;
 
     private destroy$ = new Subject();
+    // A fresh object distinguishes consecutive compositions on the same text node.
+    private composition: { element?: HTMLElement } | null = null;
 
     isComposing = false;
     isDraggingInternally = false;
@@ -286,11 +290,42 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         if (placeholderChange) {
             this.render();
         }
-        const readonlyChange = simpleChanges['readonly'];
-        if (readonlyChange) {
+        if (simpleChanges['readonly']) {
             IS_READ_ONLY.set(this.editor, this.readonly);
+            if (this.readonly) {
+                this.interruptComposition();
+            }
             this.render();
             this.toSlateSelection();
+        }
+    }
+
+    private interruptComposition() {
+        this.isComposing = false;
+        if (this.readonly) {
+            // Blur may synchronously dispatch compositionend before the host becomes non-editable.
+            AngularEditor.blur(this.editor);
+        }
+        this.syncCompositionDOM();
+        // Read-only changes already render in ngOnChanges.
+        if (!this.readonly) {
+            this.render();
+        }
+    }
+
+    private syncCompositionDOM() {
+        const element = this.composition?.element;
+        if (!element || !this.elementRef.nativeElement.contains(element)) {
+            return;
+        }
+        const root = AngularEditor.findDocumentOrShadowRoot(this.editor);
+        const selection = getSelection(root);
+        const anchor = selection?.anchorNode;
+        const offset = selection?.anchorOffset;
+        const caretInText = !this.readonly && root.activeElement === this.elementRef.nativeElement && element.contains(anchor ?? null);
+        syncDOM(element);
+        if (caretInText && (selection?.anchorNode !== anchor || selection?.anchorOffset !== offset)) {
+            this.toNativeSelection(false);
         }
     }
 
@@ -358,6 +393,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         );
         if (HAS_BEFORE_INPUT_SUPPORT) {
             this.addEventListener('beforeinput', this.onDOMBeforeInput.bind(this));
+            this.addEventListener('input', this.onDOMInput.bind(this));
         }
         this.addEventListener('blur', this.onDOMBlur.bind(this));
         this.addEventListener('click', this.onDOMClick.bind(this));
@@ -987,7 +1023,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
             const root = AngularEditor.findDocumentOrShadowRoot(this.editor);
             const { activeElement } = root;
-            const domSelection = (root as Document).getSelection();
+            const domSelection = getSelection(root);
 
             if ((this.isComposing && !IS_ANDROID) || !domSelection) {
                 return;
@@ -1131,9 +1167,18 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             // At this time, the following matching conditions are met, assign isComposing to false, and the status is wrong
             // this time condition is true and isComposing is assigned false
             // Therefore, need to wait for the composition input text to be rendered before performing condition matching
+            const composition = this.composition;
             setTimeout(() => {
-                const textNode = Node.get(this.editor, this.editor.selection!.anchor.path);
-                const textDOMNode = AngularEditor.toDOMNode(this.editor, textNode);
+                if (!this.isComposing || composition !== this.composition) {
+                    return;
+                }
+                const path = this.editor.selection?.anchor.path;
+                const textNode = path && Node.getIf(this.editor, path);
+                const textDOMNode = textNode && NODE_TO_ELEMENT.get(textNode);
+                if (!SlateText.isText(textNode) || !textDOMNode) {
+                    this.interruptComposition();
+                    return;
+                }
                 let textContent = '';
                 // skip decorate text
                 textDOMNode.querySelectorAll('[editable-text]').forEach(stringDOMNode => {
@@ -1148,8 +1193,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                     }
                     textContent += text;
                 });
-                if (Node.string(textNode).endsWith(textContent)) {
-                    this.isComposing = false;
+                if (textNode.text.endsWith(textContent)) {
+                    this.interruptComposition();
                 }
             }, 0);
         }
@@ -1383,7 +1428,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 const root = AngularEditor.findDocumentOrShadowRoot(this.editor);
                 const { activeElement } = root;
                 const el = AngularEditor.toDOMNode(this.editor, this.editor);
-                const domSelection = (root as Document).getSelection();
+                const domSelection = getSelection(root);
 
                 if (activeElement === el) {
                     this.latestElement = activeElement;
@@ -1460,6 +1505,19 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         }
     ) {
         const editor = this.editor;
+        if (this.readonly) {
+            return;
+        }
+        if (this.isStaleCompositionInput(event)) {
+            if (AngularEditor.hasEditableTarget(editor, event.target) && !isTargetInsideVoid(editor, event.target)) {
+                event.preventDefault();
+            }
+            return;
+        }
+        // Release the old DOM on a known new edit, even if compositionend never arrived.
+        if (!this.isComposing && event.inputType) {
+            this.composition = null;
+        }
         const root = AngularEditor.findDocumentOrShadowRoot(this.editor);
         const { activeElement } = root;
         const { selection } = editor;
@@ -1520,7 +1578,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             }
         }
         if (
-            !this.readonly &&
             AngularEditor.hasEditableTarget(editor, event.target) &&
             !isTargetInsideVoid(editor, activeElement) &&
             !this.isDOMEventHandled(event, this.beforeInput)
@@ -1605,6 +1662,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                         // because DOM selection in sync will be exec before `compositionend` event
                         // isComposing is true will prevent DOM selection being update correctly.
                         this.isComposing = false;
+                        this.composition = null;
                         preventInsertFromComposition(event, this.editor);
                     }
                     case 'insertFromDrop':
@@ -1629,6 +1687,31 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                     nativeError: error
                 });
             }
+        }
+    }
+
+    private isStaleCompositionInput({ inputType }: { inputType: string }) {
+        // Android keyboards can send insertCompositionText without compositionstart.
+        if (IS_ANDROID || this.isComposing) {
+            return false;
+        }
+        return (
+            inputType === 'insertFromComposition' ||
+            inputType === 'deleteByComposition' ||
+            inputType === 'insertCompositionText' ||
+            inputType === 'deleteCompositionText'
+        );
+    }
+
+    private onDOMInput(event: InputEvent) {
+        // Safari can still change the DOM for a non-cancelable composition event.
+        if (
+            this.composition &&
+            this.isStaleCompositionInput(event) &&
+            AngularEditor.hasTarget(this.editor, event.target) &&
+            !isTargetInsideVoid(this.editor, event.target)
+        ) {
+            this.syncCompositionDOM();
         }
     }
 
@@ -1743,6 +1826,10 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMCompositionStart(event: CompositionEvent) {
+        if (this.readonly || !AngularEditor.hasEditableTarget(this.editor, event.target) || isTargetInsideVoid(this.editor, event.target)) {
+            return;
+        }
+        this.composition = null;
         const { selection } = this.editor;
         if (selection) {
             // solve the problem of cross node Chinese input
@@ -1751,11 +1838,11 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 this.forceRender();
             }
         }
-        if (
-            AngularEditor.hasEditableTarget(this.editor, event.target) &&
-            !isSelectionInsideVoid(this.editor) &&
-            !this.isDOMEventHandled(event, this.compositionStart)
-        ) {
+        if (!isSelectionInsideVoid(this.editor) && !this.isDOMEventHandled(event, this.compositionStart)) {
+            // Track the DOM the IME can change, even if a remote edit clears the Slate selection.
+            const path = this.editor.selection?.focus.path;
+            const text = path && Node.getIf(this.editor, path);
+            this.composition = { element: SlateText.isText(text) ? NODE_TO_ELEMENT.get(text) : undefined };
             this.isComposing = true;
         }
         this.render();
@@ -1766,7 +1853,21 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMCompositionEnd(event: CompositionEvent) {
-        if (!event.data && this.editor.selection && !Range.isCollapsed(this.editor.selection)) {
+        if (!AngularEditor.hasTarget(this.editor, event.target) || isTargetInsideVoid(this.editor, event.target)) {
+            return;
+        }
+        if (!this.isComposing && this.composition) {
+            // Notify listeners even when the interrupted text must not be committed.
+            this.syncCompositionDOM();
+            this.composition = null;
+            this.compositionEnd?.(event);
+            return;
+        }
+        if (this.readonly) {
+            return;
+        }
+        this.composition = null;
+        if (this.isComposing && !event.data && this.editor.selection && !Range.isCollapsed(this.editor.selection)) {
             Transforms.delete(this.editor);
         }
         if (
@@ -2264,6 +2365,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     //#endregion
 
     ngOnDestroy() {
+        this.isComposing = false;
+        this.composition = null;
         this.editorResizeObserver?.disconnect();
         this.editorScrollContainerResizeObserver?.disconnect();
         NODE_TO_ELEMENT.delete(this.editor);

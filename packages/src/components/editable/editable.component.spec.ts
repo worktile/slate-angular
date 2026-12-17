@@ -3,6 +3,7 @@ import { By } from '@angular/platform-browser';
 import { AngularEditor, getClipboardFromHTMLText } from 'slate-angular';
 import { AdvancedEditableComponent, configureBasicEditableTestingModule, dispatchFakeEvent } from '../../testing';
 import { Editor, Range, Transforms } from 'slate';
+import { IS_ANDROID } from '../../utils/environment';
 
 describe('Editable Component', () => {
     let component: AdvancedEditableComponent;
@@ -12,6 +13,190 @@ describe('Editable Component', () => {
         configureBasicEditableTestingModule([AdvancedEditableComponent], []);
         fixture = TestBed.createComponent(AdvancedEditableComponent);
         component = fixture.componentInstance;
+    }));
+
+    function renderText() {
+        component.value = [{ type: 'paragraph', children: [{ text: 'hello world' }] }];
+        fixture.detectChanges();
+        flush();
+        fixture.detectChanges();
+
+        const editor = component.editor;
+        const host = AngularEditor.toDOMNode(editor, editor);
+        return { editor, host };
+    }
+
+    function startComposition() {
+        const { editor, host } = renderText();
+        Transforms.select(editor, { path: [0, 0], offset: 5 });
+        AngularEditor.focus(editor);
+        flush();
+        host.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+        return { editor, host };
+    }
+
+    function safariInput(type: 'beforeinput' | 'input', inputType: string, data?: string) {
+        const event = new InputEvent(type, { bubbles: true, cancelable: inputType === 'insertFromComposition', data, inputType });
+        // Chromium normalizes WebKit-only input types to an empty string.
+        if (!event.inputType) {
+            Object.defineProperty(event, 'inputType', { value: inputType });
+        }
+        return event;
+    }
+
+    it('should discard interrupted composition and resume typing at the next click', fakeAsync(() => {
+        component.decorate = ([, path]) =>
+            path.length === 0 ? [{ anchor: { path: [0, 0], offset: 6 }, focus: { path: [0, 0], offset: 11 }, highlight: true }] : [];
+        const { editor, host } = startComposition();
+        const onEnd = jasmine.createSpy('compositionEnd');
+        component.editableComponent.compositionEnd = onEnd;
+        const string = () => host.querySelector('[data-slate-string]')!;
+        const originalString = string();
+        const originalText = originalString.firstChild;
+        const decoratedLeaf = host.querySelector('.testing-leaf')!;
+        const selection = document.getSelection()!;
+        (string().firstChild as Text).insertData(5, 'ni');
+        selection.collapse(string().firstChild!, 7);
+
+        component.readonly = true;
+        fixture.detectChanges();
+        document.dispatchEvent(new Event('selectionchange'));
+        flush();
+
+        expect(host.getAttribute('contenteditable')).toBe('false');
+        expect(host.textContent).toBe('hello world');
+        expect(Editor.string(editor, [])).toBe('hello world');
+        expect(string()).toBe(originalString);
+        expect(string().firstChild).toBe(originalText);
+        expect(host.querySelector('.testing-leaf')).toBe(decoratedLeaf);
+        expect(decoratedLeaf.textContent).toBe('world');
+
+        component.readonly = false;
+        fixture.detectChanges();
+        flush();
+        expect(document.activeElement).not.toBe(host);
+        expect(AngularEditor.isFocused(editor)).toBeFalse();
+        expect(component.editableComponent.isComposing).toBeFalse();
+
+        // A click places the caret somewhere different from the interrupted composition.
+        host.focus();
+        selection.collapse(string().firstChild!, 2);
+        document.dispatchEvent(new Event('selectionchange'));
+        flush();
+
+        // Simulate Safari applying a late, non-cancelable composition mutation.
+        host.dispatchEvent(safariInput('beforeinput', 'deleteCompositionText'));
+        (string().firstChild as Text).insertData(5, 'ni');
+        host.dispatchEvent(safariInput('input', 'deleteCompositionText'));
+        expect(host.textContent).toBe('hello world');
+        const staleCommit = safariInput('beforeinput', 'insertFromComposition', '你');
+        host.dispatchEvent(staleCommit);
+        host.dispatchEvent(new CompositionEvent('compositionend', { data: '你', bubbles: true }));
+        expect(onEnd).toHaveBeenCalledTimes(1);
+        expect(staleCommit.defaultPrevented).toBeTrue();
+        expect(host.textContent).toBe('hello world');
+        expect(string().firstChild).toBe(originalText);
+
+        host.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: '!', bubbles: true, cancelable: true }));
+        flush();
+        expect(Editor.string(editor, [])).toBe('he!llo world');
+        expect(host.textContent).toBe('he!llo world');
+    }));
+
+    it('should accept a new composition even when the interrupted one never ends', fakeAsync(() => {
+        const { editor, host } = startComposition();
+        component.readonly = true;
+        fixture.detectChanges();
+        flush();
+        component.readonly = false;
+        fixture.detectChanges();
+        flush();
+
+        host.focus();
+        document.getSelection()!.collapse(host.querySelector('[data-slate-string]')!.firstChild!, 0);
+        document.dispatchEvent(new Event('selectionchange'));
+        flush();
+        if (IS_ANDROID) {
+            // Android keyboards can start the next edit without another compositionstart.
+            host.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertCompositionText', data: '好', bubbles: true }));
+        } else {
+            host.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+            host.dispatchEvent(safariInput('beforeinput', 'insertFromComposition', '好'));
+            host.dispatchEvent(new CompositionEvent('compositionend', { data: '好', bubbles: true }));
+        }
+        flush();
+        expect(Editor.string(editor, [])).toBe('好hello world');
+        expect(host.textContent).toBe('好hello world');
+    }));
+
+    it('should ignore a late Safari commit when a render ends composition', fakeAsync(() => {
+        const { editor, host } = startComposition();
+        component.editableComponent.forceRender();
+        flush();
+        expect(component.editableComponent.isComposing).toBeFalse();
+
+        host.dispatchEvent(safariInput('beforeinput', 'insertFromComposition', '你'));
+        flush();
+        expect(Editor.string(editor, [])).toBe('hello world');
+    }));
+
+    it('should leave focus and text alone when the user moves to another editor while readonly', fakeAsync(() => {
+        const { editor, host } = startComposition();
+        component.readonly = true;
+        fixture.detectChanges();
+
+        const external = document.createElement('div');
+        external.contentEditable = 'true';
+        external.textContent = 'mini';
+        document.body.append(external);
+        try {
+            external.focus();
+            document.getSelection()!.collapse(external.firstChild!, 4);
+            component.readonly = false;
+            fixture.detectChanges();
+            host.dispatchEvent(new CompositionEvent('compositionend', { data: 'ni', bubbles: true }));
+            flush();
+            expect(document.activeElement).toBe(external);
+            expect(external.textContent).toBe('mini');
+            expect(Editor.string(editor, [])).toBe('hello world');
+        } finally {
+            external.remove();
+        }
+    }));
+
+    it('should ignore readonly composition events without restoring the previous selection', fakeAsync(() => {
+        const { editor, host } = renderText();
+        Transforms.select(editor, {
+            anchor: { path: [0, 0], offset: 1 },
+            focus: { path: [0, 0], offset: 4 }
+        });
+        AngularEditor.focus(editor);
+        flush();
+
+        component.readonly = true;
+        fixture.detectChanges();
+        host.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+        host.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+        flush();
+        expect(Editor.string(editor, [])).toBe('hello world');
+
+        component.readonly = false;
+        fixture.detectChanges();
+        flush();
+        expect(document.activeElement).not.toBe(host);
+        expect(AngularEditor.isFocused(editor)).toBeFalse();
+    }));
+
+    it('should recover the composing text when the Slate selection is cleared before a render', fakeAsync(() => {
+        const { editor, host } = startComposition();
+        host.querySelector('[data-slate-string]')!.textContent = 'helloni world';
+        Transforms.deselect(editor);
+        component.editableComponent.forceRender();
+        flush();
+
+        expect(component.editableComponent.isComposing).toBeFalse();
+        expect(host.textContent).toBe('hello world');
+        expect(Editor.string(editor, [])).toBe('hello world');
     }));
 
     it('decorate', fakeAsync(() => {
@@ -96,7 +281,7 @@ describe('Editable Component', () => {
         expect(paragraphElement === newParagraphElement).toBeTrue();
     }));
 
-    it('should use default logic to show placeholder when set placeholder value', fakeAsync(() => {
+    it('should restore the placeholder after interrupted composition until the editor has content', fakeAsync(() => {
         const placeholder = 'hello world';
         component.placeholder = placeholder;
         component.value = [
@@ -108,17 +293,22 @@ describe('Editable Component', () => {
         fixture.detectChanges();
         flush();
         fixture.detectChanges();
-        const placeholderLeaf = document.querySelector('[data-slate-placeholder="true"]');
-        expect(placeholderLeaf).not.toBeNull();
+        const placeholderLeaf = () => document.querySelector('[data-slate-placeholder="true"]');
+        expect(placeholderLeaf()?.textContent).toBe(placeholder);
 
+        Transforms.select(component.editor, Editor.start(component.editor, []));
         AngularEditor.focus(component.editor);
-        const inputElement = document.querySelector('[editable-text]');
-        dispatchFakeEvent(inputElement!, 'compositionstart', true);
-        fixture.detectChanges();
         flush();
-        fixture.detectChanges();
-        let placeholderLeafWithComposition = document.querySelector('[data-slate-placeholder="true"]');
-        expect(placeholderLeafWithComposition).toBeNull();
+        const inputElement = document.querySelector('[editable-text]')!;
+        dispatchFakeEvent(inputElement, 'compositionstart', true);
+        (inputElement.firstChild as Text).insertData(0, 'ni');
+        expect(placeholderLeaf()).toBeNull();
+
+        // The deferred render check ends composition without a browser compositionend.
+        Transforms.deselect(component.editor);
+        component.editableComponent.forceRender();
+        flush();
+        expect(placeholderLeaf()?.textContent).toBe(placeholder);
 
         // and disappear when editor has content
         component.value = [
@@ -130,8 +320,7 @@ describe('Editable Component', () => {
         fixture.detectChanges();
         flush();
         fixture.detectChanges();
-        let placeholderLeafWithContent = document.querySelector('[data-slate-placeholder="true"]');
-        expect(placeholderLeafWithContent).toBeNull();
+        expect(placeholderLeaf()).toBeNull();
     }));
 
     it('should update placeholder text when reset plaeceholder parameter', fakeAsync(() => {
