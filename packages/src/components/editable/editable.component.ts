@@ -307,6 +307,10 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             AngularEditor.blur(this.editor);
         }
         this.syncCompositionDOM();
+        // Read-only changes already render in ngOnChanges.
+        if (!this.readonly) {
+            this.render();
+        }
     }
 
     private syncCompositionDOM() {

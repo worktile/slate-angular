@@ -281,7 +281,7 @@ describe('Editable Component', () => {
         expect(paragraphElement === newParagraphElement).toBeTrue();
     }));
 
-    it('should use default logic to show placeholder when set placeholder value', fakeAsync(() => {
+    it('should restore the placeholder after interrupted composition until the editor has content', fakeAsync(() => {
         const placeholder = 'hello world';
         component.placeholder = placeholder;
         component.value = [
@@ -293,17 +293,22 @@ describe('Editable Component', () => {
         fixture.detectChanges();
         flush();
         fixture.detectChanges();
-        const placeholderLeaf = document.querySelector('[data-slate-placeholder="true"]');
-        expect(placeholderLeaf).not.toBeNull();
+        const placeholderLeaf = () => document.querySelector('[data-slate-placeholder="true"]');
+        expect(placeholderLeaf()?.textContent).toBe(placeholder);
 
+        Transforms.select(component.editor, Editor.start(component.editor, []));
         AngularEditor.focus(component.editor);
-        const inputElement = document.querySelector('[editable-text]');
-        dispatchFakeEvent(inputElement!, 'compositionstart', true);
-        fixture.detectChanges();
         flush();
-        fixture.detectChanges();
-        let placeholderLeafWithComposition = document.querySelector('[data-slate-placeholder="true"]');
-        expect(placeholderLeafWithComposition).toBeNull();
+        const inputElement = document.querySelector('[editable-text]')!;
+        dispatchFakeEvent(inputElement, 'compositionstart', true);
+        (inputElement.firstChild as Text).insertData(0, 'ni');
+        expect(placeholderLeaf()).toBeNull();
+
+        // The deferred render check ends composition without a browser compositionend.
+        Transforms.deselect(component.editor);
+        component.editableComponent.forceRender();
+        flush();
+        expect(placeholderLeaf()?.textContent).toBe(placeholder);
 
         // and disappear when editor has content
         component.value = [
@@ -315,8 +320,7 @@ describe('Editable Component', () => {
         fixture.detectChanges();
         flush();
         fixture.detectChanges();
-        let placeholderLeafWithContent = document.querySelector('[data-slate-placeholder="true"]');
-        expect(placeholderLeafWithContent).toBeNull();
+        expect(placeholderLeaf()).toBeNull();
     }));
 
     it('should update placeholder text when reset plaeceholder parameter', fakeAsync(() => {
