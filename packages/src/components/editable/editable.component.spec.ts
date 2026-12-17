@@ -3,6 +3,7 @@ import { By } from '@angular/platform-browser';
 import { AngularEditor, getClipboardFromHTMLText } from 'slate-angular';
 import { AdvancedEditableComponent, configureBasicEditableTestingModule, dispatchFakeEvent } from '../../testing';
 import { Editor, Range, Transforms } from 'slate';
+import { IS_ANDROID } from '../../utils/environment';
 
 describe('Editable Component', () => {
     let component: AdvancedEditableComponent;
@@ -34,10 +35,21 @@ describe('Editable Component', () => {
         return { editor, host };
     }
 
+    function safariInput(type: 'beforeinput' | 'input', inputType: string, data?: string) {
+        const event = new InputEvent(type, { bubbles: true, cancelable: inputType === 'insertFromComposition', data, inputType });
+        // Chromium normalizes WebKit-only input types to an empty string.
+        if (!event.inputType) {
+            Object.defineProperty(event, 'inputType', { value: inputType });
+        }
+        return event;
+    }
+
     it('should discard interrupted composition and resume typing at the next click', fakeAsync(() => {
         component.decorate = ([, path]) =>
             path.length === 0 ? [{ anchor: { path: [0, 0], offset: 6 }, focus: { path: [0, 0], offset: 11 }, highlight: true }] : [];
         const { editor, host } = startComposition();
+        const onEnd = jasmine.createSpy('compositionEnd');
+        component.editableComponent.compositionEnd = onEnd;
         const string = () => host.querySelector('[data-slate-string]')!;
         const originalString = string();
         const originalText = originalString.firstChild;
@@ -73,17 +85,14 @@ describe('Editable Component', () => {
         flush();
 
         // Simulate Safari applying a late, non-cancelable composition mutation.
-        host.dispatchEvent(new InputEvent('beforeinput', { inputType: 'deleteCompositionText', bubbles: true }));
+        host.dispatchEvent(safariInput('beforeinput', 'deleteCompositionText'));
         (string().firstChild as Text).insertData(5, 'ni');
-        host.dispatchEvent(new InputEvent('input', { inputType: 'deleteCompositionText', bubbles: true }));
-        const staleCommit = new InputEvent('beforeinput', {
-            inputType: 'insertFromComposition',
-            data: '你',
-            bubbles: true,
-            cancelable: true
-        });
+        host.dispatchEvent(safariInput('input', 'deleteCompositionText'));
+        expect(host.textContent).toBe('hello world');
+        const staleCommit = safariInput('beforeinput', 'insertFromComposition', '你');
         host.dispatchEvent(staleCommit);
         host.dispatchEvent(new CompositionEvent('compositionend', { data: '你', bubbles: true }));
+        expect(onEnd).toHaveBeenCalledTimes(1);
         expect(staleCommit.defaultPrevented).toBeTrue();
         expect(host.textContent).toBe('hello world');
         expect(string().firstChild).toBe(originalText);
@@ -107,14 +116,28 @@ describe('Editable Component', () => {
         document.getSelection()!.collapse(host.querySelector('[data-slate-string]')!.firstChild!, 0);
         document.dispatchEvent(new Event('selectionchange'));
         flush();
-        host.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
-        host.dispatchEvent(
-            new InputEvent('beforeinput', { inputType: 'insertFromComposition', data: '好', bubbles: true, cancelable: true })
-        );
-        host.dispatchEvent(new CompositionEvent('compositionend', { data: '好', bubbles: true }));
+        if (IS_ANDROID) {
+            // Android keyboards can start the next edit without another compositionstart.
+            host.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertCompositionText', data: '好', bubbles: true }));
+        } else {
+            host.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+            host.dispatchEvent(safariInput('beforeinput', 'insertFromComposition', '好'));
+            host.dispatchEvent(new CompositionEvent('compositionend', { data: '好', bubbles: true }));
+        }
         flush();
         expect(Editor.string(editor, [])).toBe('好hello world');
         expect(host.textContent).toBe('好hello world');
+    }));
+
+    it('should ignore a late Safari commit when a render ends composition', fakeAsync(() => {
+        const { editor, host } = startComposition();
+        component.editableComponent.forceRender();
+        flush();
+        expect(component.editableComponent.isComposing).toBeFalse();
+
+        host.dispatchEvent(safariInput('beforeinput', 'insertFromComposition', '你'));
+        flush();
+        expect(Editor.string(editor, [])).toBe('hello world');
     }));
 
     it('should leave focus and text alone when the user moves to another editor while readonly', fakeAsync(() => {

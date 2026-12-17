@@ -1,5 +1,5 @@
 import { Editor } from 'slate';
-import { EDITOR_TO_ELEMENT } from 'slate-dom';
+import { EDITOR_TO_ELEMENT, IS_READ_ONLY } from 'slate-dom';
 
 export function restoreDom(editor: Editor, execute: () => void) {
     const editable = EDITOR_TO_ELEMENT.get(editor);
@@ -19,18 +19,20 @@ export function restoreDom(editor: Editor, execute: () => void) {
                 mutation.target.removeChild(node);
             });
         });
-        disconnect();
-        execute();
+        finish();
     });
-    const disconnect = () => {
+    const finish = () => {
         observer?.disconnect();
         observer = null;
+        // The editor may have become read-only since Android's beforeinput.
+        if (!IS_READ_ONLY.get(editor)) {
+            execute();
+        }
     };
     observer.observe(editable!, { subtree: true, childList: true, characterData: true, characterDataOldValue: true });
     setTimeout(() => {
         if (observer) {
-            disconnect();
-            execute();
+            finish();
         }
     }, 0);
 }
