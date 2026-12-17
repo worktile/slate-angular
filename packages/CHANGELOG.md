@@ -1,5 +1,11 @@
 # Changelog
 
+## 22.0.5
+
+### Patch Changes
+
+- [#353](https://github.com/worktile/slate-angular/pull/353) [`83b911756ea9349b50cecdf86fbb1f06536ab1f2`](https://github.com/worktile/slate-angular/commit/83b911756ea9349b50cecdf86fbb1f06536ab1f2) Thanks [@pubuzhixing8](https://github.com/pubuzhixing8)! - Clear interrupted IME input when the editor becomes read-only so editing can resume at the next click.
+
 ## 22.0.4
 
 ### Patch Changes
