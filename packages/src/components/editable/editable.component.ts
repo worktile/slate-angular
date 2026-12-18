@@ -1525,6 +1525,9 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         const { selection } = editor;
         const { inputType: type } = event;
         const data = event.dataTransfer || event.data || undefined;
+        if (type?.startsWith('insert') && this.swallowElementInput(event)) {
+            return;
+        }
         // Android's composition path inserts directly at the native range, which may be the hidden element caret.
         if (IS_ANDROID && !isElementSelectionRange(selection)) {
             let targetRange: Range | null = null;
@@ -1898,6 +1901,11 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             !isSelectionInsideVoid(this.editor) &&
             !this.isDOMEventHandled(event, this.compositionEnd)
         ) {
+            // Composition can mutate the hidden caret even when beforeinput is cancelled.
+            if (isElementSelectionRange(this.editor.selection)) {
+                this.isComposing = false;
+                this.toNativeSelection();
+            }
             // COMPAT: In Chrome/Firefox, `beforeinput` events for compositions
             // aren't correct and never fire the "insertFromComposition"
             // type that we need. So instead, insert whenever a composition
@@ -2059,6 +2067,15 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMKeydown(event: KeyboardEvent) {
+        if (
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            (event.key?.length === 1 || event.key === 'Enter') &&
+            this.swallowElementInput(event)
+        ) {
+            return;
+        }
         const editor = this.editor;
         const root = AngularEditor.findDocumentOrShadowRoot(this.editor);
         const { activeElement } = root;
@@ -2356,7 +2373,21 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         }
     }
 
+    // Stop input before business plugins can start uploads, change selection or modify history.
+    private swallowElementInput(event: Event): boolean {
+        if (
+            this.readonly ||
+            !isElementSelectionRange(this.editor.selection) ||
+            !AngularEditor.hasEditableTarget(this.editor, event.target)
+        ) {
+            return false;
+        }
+        event.preventDefault();
+        return true;
+    }
+
     private onDOMPaste(event: ClipboardEvent) {
+        if (this.swallowElementInput(event)) return;
         // COMPAT: Certain browsers don't support the `beforeinput` event, so we
         // fall back to React's `onPaste` here instead.
         // COMPAT: Firefox, Chrome and Safari are not emitting `beforeinput` events
@@ -2380,6 +2411,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         if (
             !HAS_BEFORE_INPUT_SUPPORT &&
             !this.readonly &&
+            !this.swallowElementInput(event.nativeEvent) &&
             !this.isDOMEventHandled(event.nativeEvent, this.beforeInput) &&
             AngularEditor.hasEditableTarget(this.editor, event.nativeEvent.target)
         ) {

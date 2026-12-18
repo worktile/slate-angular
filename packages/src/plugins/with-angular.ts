@@ -1,5 +1,5 @@
 import { Editor, Element, Node, Operation, Path, PathRef, Range, Transforms } from 'slate';
-import { ClipboardData, OriginEvent } from '../types/clipboard';
+import { OriginEvent } from '../types/clipboard';
 import { SlateError } from '../types/error';
 import {
     clampSelectionToVisibleRange,
@@ -11,7 +11,7 @@ import {
     isInvalidTable,
     VIRTUAL_SCROLL_DEFAULT_BLOCK_HEIGHT
 } from '../utils';
-import { getClipboardData, setClipboardData } from '../utils/clipboard/clipboard';
+import { setClipboardData } from '../utils/clipboard/clipboard';
 import { AngularEditor } from './angular-editor';
 import { withElementSelection } from './with-element-selection';
 import { Key, NODE_TO_KEY, withDOM } from 'slate-dom';
@@ -147,44 +147,6 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
                 }
             }
         }
-    };
-
-    e.insertData = async (data: DataTransfer) => {
-        if (!(await e.customInsertFragmentData(data, null))) {
-            e.insertTextData(data);
-        }
-    };
-
-    e.customInsertFragmentData = async (data: DataTransfer, contextClipboardData: ClipboardData | null): Promise<boolean> => {
-        /**
-         * Checking copied fragment from application/x-slate-fragment or data-slate-fragment
-         */
-        const clipboardData = contextClipboardData || (await getClipboardData(data));
-        if (clipboardData && clipboardData.elements) {
-            e.insertFragment(clipboardData.elements);
-            return true;
-        }
-        return false;
-    };
-
-    e.customInsertTextData = async (data: DataTransfer): Promise<boolean> => {
-        const clipboardData = await getClipboardData(data);
-
-        if (clipboardData && clipboardData.text) {
-            const lines = clipboardData.text.split(/\r\n|\r|\n/);
-            let split = false;
-
-            for (const line of lines) {
-                if (split) {
-                    Transforms.splitNodes(e, { always: true });
-                }
-
-                e.insertText(line);
-                split = true;
-            }
-            return true;
-        }
-        return false;
     };
 
     e.onKeydown = () => {};

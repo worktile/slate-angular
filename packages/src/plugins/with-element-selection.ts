@@ -1,6 +1,6 @@
-import { Editor, Path, Range, Transforms } from 'slate';
+import { Editor, Path, Point, Range, Transforms } from 'slate';
 import type { AngularEditor } from './angular-editor';
-import { buildHTMLText, setClipboardData } from '../utils/clipboard/clipboard';
+import { buildHTMLText, getClipboardData, setClipboardData } from '../utils/clipboard/clipboard';
 import { getPlainTextFromFragment } from '../utils/visible-selection';
 import {
     getSelectableElement,
@@ -16,7 +16,7 @@ export function withElementSelection<T extends AngularEditor>(editor: T): T {
     editor.isSelectableElement = () => false;
 
     editor.apply = op => {
-        // Transforms.insertText bypasses editor.insertText and applies insert_text directly.
+        // A stale point may no longer resolve to an element in elementReadOnly.
         if (op.type === 'insert_text' && isSelectedElementPoint(op)) return;
         // set_selection may change just one endpoint (e.g. Transforms.setPoint).
         // Normalize the complete range and keep the inverse operation consistent.
@@ -106,6 +106,17 @@ function withElementDeletion(editor: AngularEditor) {
 function withElementInput(editor: AngularEditor) {
     const { getMarks, addMark, removeMark, insertText, insertBreak, insertSoftBreak, insertFragment, insertNodes, splitNodes } = editor;
 
+    // Transforms.insertText checks this before applying an operation, even with withHistory outside withAngular.
+    // Only the synthetic point is read-only. Text inside the element remains editable.
+    const { elementReadOnly } = editor;
+    editor.elementReadOnly = options => {
+        const at = options?.at;
+        if (Point.isPoint(at) && isSelectedElementPoint(at)) {
+            return getSelectableElement(editor, at.path) ?? undefined;
+        }
+        return elementReadOnly(options);
+    };
+
     // Toolbar queries must not ask Slate for a text leaf at the element path.
     editor.getMarks = () => (isElementSelectionRange(editor.selection) ? null : getMarks());
     editor.addMark = (key, value) => {
@@ -137,7 +148,7 @@ function withElementInput(editor: AngularEditor) {
 }
 
 function withElementClipboard(editor: AngularEditor) {
-    const { getFragment, setFragmentData, insertData, insertTextData, customInsertFragmentData, customInsertTextData } = editor;
+    const { getFragment, setFragmentData, insertTextData } = editor;
 
     editor.getFragment = () => {
         if (!isElementSelectionRange(editor.selection)) return getFragment();
@@ -165,18 +176,30 @@ function withElementClipboard(editor: AngularEditor) {
         }
     };
 
-    editor.insertData = data => {
-        if (!isElementSelectionRange(editor.selection)) return insertData(data);
+    editor.insertData = async data => {
+        if (isElementSelectionRange(editor.selection)) return;
+        if (!(await editor.customInsertFragmentData(data, null)) && !isElementSelectionRange(editor.selection)) {
+            editor.insertTextData(data);
+        }
     };
     editor.insertTextData = data => !isElementSelectionRange(editor.selection) && insertTextData(data);
 
-    // The selection can change while reading the clipboard. Input commands guard the actual edits too.
     editor.customInsertFragmentData = async (data, context) => {
         if (isElementSelectionRange(editor.selection)) return false;
-        return (await customInsertFragmentData(data, context)) && !isElementSelectionRange(editor.selection);
+        const clipboard = context ?? (await getClipboardData(data));
+        if (!clipboard?.elements || isElementSelectionRange(editor.selection)) return false;
+        editor.insertFragment(clipboard.elements);
+        return true;
     };
     editor.customInsertTextData = async data => {
         if (isElementSelectionRange(editor.selection)) return false;
-        return (await customInsertTextData(data)) && !isElementSelectionRange(editor.selection);
+        const clipboard = await getClipboardData(data);
+        if (!clipboard?.text || isElementSelectionRange(editor.selection)) return false;
+        const lines = clipboard.text.split(/\r\n|\r|\n/);
+        for (const [index, line] of lines.entries()) {
+            if (index) Transforms.splitNodes(editor, { always: true });
+            editor.insertText(line);
+        }
+        return true;
     };
 }

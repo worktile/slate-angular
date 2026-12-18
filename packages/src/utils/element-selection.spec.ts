@@ -1,6 +1,7 @@
 import { Component, ViewChild } from '@angular/core';
 import { ComponentFixture, fakeAsync, flush, TestBed } from '@angular/core/testing';
 import { createEditor, Editor, Element, Range, Transforms } from 'slate';
+import { withHistory } from 'slate-history';
 import { SlateEditable } from '../components/editable/editable.component';
 import { AngularEditor } from '../plugins/angular-editor';
 import { withAngular } from '../plugins/with-angular';
@@ -342,9 +343,26 @@ describe('Element Selection (Node Selection)', () => {
         const original = editor.children;
         const onError = spyOn(editor, 'onError');
         selectComposite();
-        const event = new InputEvent('beforeinput', { inputType: 'insertText', data: 'x', bubbles: true, cancelable: true });
-        component.editable.elementRef.nativeElement.dispatchEvent(event);
-        expect(event.defaultPrevented).toBeTrue();
+        const editable = component.editable;
+        const insertText = spyOn(editor, 'insertText').and.callThrough();
+        const insertData = spyOn(editor, 'insertData').and.callThrough();
+        const onInput = jasmine.createSpy('outer input handler');
+        editable.paste = editable.beforeInput = editable.keydown = onInput;
+        const options = { bubbles: true, cancelable: true };
+        for (const event of [
+            new KeyboardEvent('keydown', { ...options, key: 'Enter' }),
+            new InputEvent('beforeinput', { ...options, inputType: 'insertText', data: 'x' }),
+            new InputEvent('beforeinput', { ...options, inputType: 'insertFromPaste' }),
+            new ClipboardEvent('paste', { ...options, clipboardData: new DataTransfer() })
+        ]) {
+            editable.elementRef.nativeElement.dispatchEvent(event);
+            expect(event.defaultPrevented).toBeTrue();
+        }
+        editable.elementRef.nativeElement.dispatchEvent(new CompositionEvent('compositionstart', options));
+        editable.elementRef.nativeElement.dispatchEvent(new CompositionEvent('compositionend', { ...options, data: '字' }));
+        expect(onInput).not.toHaveBeenCalled();
+        expect(insertText).not.toHaveBeenCalled();
+        expect(insertData).not.toHaveBeenCalled();
         component.editable.elementRef.nativeElement.dispatchEvent(
             new InputEvent('beforeinput', { inputType: 'deleteByComposition', bubbles: true, cancelable: true })
         );
@@ -366,7 +384,10 @@ describe('Element Selection (Node Selection)', () => {
     }));
 
     it('should guard explicit element points and ranges while allowing edits at a real text point', fakeAsync(() => {
-        const editor = component.editor;
+        const editor = withHistory(component.editor);
+        Transforms.select(editor, Editor.start(editor, [0]));
+        editor.insertText('a');
+        editor.undo();
         selectComposite();
         const selection = editor.selection!;
         const original = editor.children;
@@ -374,6 +395,9 @@ describe('Element Selection (Node Selection)', () => {
         editor.insertFragment([{ text: 'paste' }], { at: selection.anchor });
         Transforms.insertNodes(editor, { type: 'paragraph', children: [{ text: 'file' }] } as Element, { at: selection });
         Transforms.insertText(editor, 'x', { at: selection.anchor });
+        Transforms.insertText(editor, 'x');
+        expect(editor.history.undos.length).toBe(0);
+        expect(editor.history.redos.length).toBe(1);
         expect(editor.children).toBe(original);
         editor.insertText('x', { at: Editor.start(editor, [0]) });
         flush();
@@ -408,11 +432,15 @@ describe('Element Selection (Node Selection)', () => {
         Transforms.select(editor, Editor.start(editor, [0]));
         const data = new DataTransfer();
         data.setData('text/plain', 'first\nsecond');
+        const insertText = spyOn(editor, 'insertText').and.callThrough();
+        const splitNodes = spyOn(editor, 'splitNodes').and.callThrough();
         let inserted: boolean | undefined;
         editor.customInsertTextData(data).then(result => (inserted = result));
         AngularEditor.selectElement(editor, [1]);
         flush();
         expect(inserted).toBeFalse();
+        expect(insertText).not.toHaveBeenCalled();
+        expect(splitNodes).not.toHaveBeenCalled();
         expect(editor.children).toBe(original);
         expect(AngularEditor.isElementSelected(editor)).toBeTrue();
     }));
