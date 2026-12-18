@@ -228,41 +228,84 @@ describe('Element Selection (Node Selection)', () => {
         expect(window.getSelection()?.anchorOffset).toBe(1);
     }));
 
-    it('should release the tracked source when an internal drag is cancelled', fakeAsync(() => {
+    it('should keep native drag data when dragging a link outside the selected element', fakeAsync(() => {
+        const editor = component.editor;
+        const original = editor.children;
+        const link = document.createElement('a');
+        link.href = 'https://example.com/';
+        AngularEditor.toDOMNode(editor, original[0]).appendChild(link);
         selectComposite();
-        const tab = fixture.nativeElement.querySelector('.composite-tab');
         const dataTransfer = new DataTransfer();
-        tab.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer }));
-        expect(Editor.pathRefs(component.editor).size).toBe(1);
-        tab.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer }));
-        expect(Editor.pathRefs(component.editor).size).toBe(0);
+        dataTransfer.setData('text/uri-list', link.href);
+        const start = new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer });
+        link.dispatchEvent(start);
+        expect(start.defaultPrevented).toBeFalse();
         expect(component.editable.isDraggingInternally).toBeFalse();
+        expect(dataTransfer.getData('text/html')).toBe('');
+        expect(dataTransfer.getData('text/uri-list')).toBe(link.href);
+        spyOn(AngularEditor, 'findEventRange').and.returnValue(Editor.range(editor, Editor.start(editor, [0])));
+        component.editable.elementRef.nativeElement.dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer }));
+        flush();
+        expect(editor.children).toBe(original);
     }));
 
-    it('should ignore a self-drop and move the entire composite when dropped before another paragraph', fakeAsync(() => {
-        const editor = component.editor;
-        const tab = fixture.nativeElement.querySelector('.composite-tab');
-        const source = editor.children[1];
-        const before = editor.children[0];
-        const findRange = spyOn(AngularEditor, 'findEventRange');
-        const dropAt = (path: number[]) => {
-            const dataTransfer = new DataTransfer();
-            tab.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer }));
-            findRange.and.returnValue(Editor.range(editor, Editor.start(editor, path)));
-            component.editable.elementRef.nativeElement.dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer }));
-            flush();
-            expect(component.editable.isDraggingInternally).toBeFalse();
-            expect(Editor.pathRefs(editor).size).toBe(0);
-        };
+    it('should collapse to the surviving text point when an element endpoint is missing or empty', () => {
+        const editor = withAngular(createEditor());
+        editor.children = [{ children: [{ text: 'abc' }] }, { children: [] }] as Element[];
+        const text = { path: [0, 0], offset: 1 };
+        for (const path of [[2], [1]]) {
+            Transforms.select(editor, { anchor: { path, offset: -3 }, focus: text });
+            expect(editor.selection).toEqual({ anchor: text, focus: text });
+        }
+        Transforms.select(editor, { anchor: { path: [1], offset: -3 }, focus: { path: [2], offset: -3 } });
+        expect(editor.selection).toBeNull();
+    });
+
+    it('should leave whole-element drag data and drop handling to the host', fakeAsync(() => {
         selectComposite();
-        dropAt([1]);
-        expect(editor.children).toEqual([before, source]);
-        const insert = spyOn(editor, 'insertNodes').and.stub();
-        dropAt([0]);
-        expect(editor.children).toEqual([before, source]);
-        insert.and.callThrough();
-        dropAt([0]);
-        expect(editor.children).toEqual([source, before]);
+        const { editor, editable } = component;
+        const original = editor.children;
+        const dataTransfer = new DataTransfer();
+        const setFragment = spyOn(AngularEditor, 'setFragmentData');
+        const insert = spyOn(AngularEditor, 'insertData');
+        editable.dragStart = event => event.dataTransfer!.setData('text/plain', 'custom drag');
+        const hostDrop = jasmine.createSpy('hostDrop').and.callFake((event: DragEvent) => event.preventDefault());
+        editable.drop = hostDrop;
+        const start = new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer });
+        fixture.nativeElement.querySelector('.composite-tab').dispatchEvent(start);
+        expect(start.defaultPrevented).toBeFalse();
+        expect(dataTransfer.getData('text/plain')).toBe('custom drag');
+        expect(setFragment).not.toHaveBeenCalled();
+        expect(editable.isDraggingInternally).toBeFalse();
+
+        const drop = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer });
+        editable.elementRef.nativeElement.dispatchEvent(drop);
+        expect(hostDrop).toHaveBeenCalledWith(drop);
+        expect(drop.defaultPrevented).toBeTrue();
+        expect(insert).not.toHaveBeenCalled();
+        editable.elementRef.nativeElement.dispatchEvent(
+            new InputEvent('beforeinput', { inputType: 'deleteByDrag', bubbles: true, cancelable: true })
+        );
+        flush();
+        expect(editor.children).toBe(original);
+        expect(AngularEditor.isElementSelected(editor)).toBeTrue();
+    }));
+
+    it('should still move an ordinary text selection through the default drag handlers', fakeAsync(() => {
+        spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({} as any);
+        const { editor, editable } = component;
+        Transforms.select(editor, { anchor: Editor.start(editor, [0]), focus: { path: [0, 0], offset: 6 } });
+        flush();
+        const dataTransfer = new DataTransfer();
+        const text = fixture.nativeElement.querySelector('[data-slate-string]');
+        text.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer }));
+        expect(editable.isDraggingInternally).toBeTrue();
+        expect(dataTransfer.getData('text/plain').trimEnd()).toBe('Before');
+        spyOn(AngularEditor, 'findEventRange').and.returnValue(Editor.range(editor, Editor.end(editor, [0])));
+        editable.elementRef.nativeElement.dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer }));
+        flush();
+        expect(editable.isDraggingInternally).toBeFalse();
+        expect(Editor.string(editor, [0])).toBe(' composite blockBefore');
     }));
 
     it('should reject non-selectable, missing and text paths and recheck the target before deletion', fakeAsync(() => {

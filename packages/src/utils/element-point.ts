@@ -1,4 +1,4 @@
-import { Editor, Element, Node, NodeEntry, Path, Point, Range } from 'slate';
+import { Editor, Element, Node, NodeEntry, Path, Point, Range, Text } from 'slate';
 import type { AngularEditor } from '../plugins/angular-editor';
 
 export enum ElementPointOffset {
@@ -30,15 +30,27 @@ export function getSelectedElement(editor: AngularEditor): NodeEntry<Element> | 
 
 // An expanded selection must have text endpoints. Keep the whole selected element
 // inside the range, including when extending backwards from the hidden DOM caret.
-export function normalizeElementRange(editor: Editor, range: Range): Range {
+export function normalizeElementRange(editor: Editor, range: Range): Range | null {
     const { anchor, focus } = range;
-    if ((!isSelectedElementPoint(anchor) && !isSelectedElementPoint(focus)) || Range.isCollapsed(range)) {
-        return range;
+    if (!isSelectedElementPoint(anchor) && !isSelectedElementPoint(focus)) return range;
+    if (Range.isCollapsed(range)) {
+        return Element.isElement(Node.getIf(editor, anchor.path)) ? range : null;
     }
-    const backward = Range.isBackward(range);
-    const toText = (point: Point, end: boolean) => {
-        if (!isSelectedElementPoint(point)) return point;
-        return end ? Editor.end(editor, point.path) : Editor.start(editor, point.path);
+
+    const toText = (point: Point, end: boolean): Point | null => {
+        const node = Node.getIf(editor, point.path);
+        if (!isSelectedElementPoint(point)) {
+            return Text.isText(node) && point.offset >= 0 && point.offset <= node.text.length ? point : null;
+        }
+        if (!Element.isElement(node)) return null;
+        // A transient empty container has no text boundary until normalization finishes.
+        const [leaf, path] = end ? Node.last(editor, point.path) : Node.first(editor, point.path);
+        return Text.isText(leaf) ? { path, offset: end ? leaf.text.length : 0 } : null;
     };
-    return { ...range, anchor: toText(anchor, backward), focus: toText(focus, !backward) };
+    const backward = Range.isBackward(range);
+    const textAnchor = toText(anchor, backward);
+    const textFocus = toText(focus, !backward);
+    const fallback = textAnchor ?? textFocus;
+    if (!fallback) return null;
+    return { ...range, anchor: textAnchor ?? fallback, focus: textFocus ?? fallback };
 }

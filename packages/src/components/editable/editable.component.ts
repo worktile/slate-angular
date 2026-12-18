@@ -23,7 +23,7 @@ import { direction } from 'direction';
 import { isKeyHotkey } from 'is-hotkey';
 import { debounceTime, filter, Subject, tap } from 'rxjs';
 import scrollIntoView from 'scroll-into-view-if-needed';
-import { Descendant, Editor, Element, Node, NodeEntry, Path, PathRef, Point, Range, Selection, Text as SlateText, Transforms } from 'slate';
+import { Descendant, Editor, Element, Node, NodeEntry, Path, Point, Range, Selection, Text as SlateText, Transforms } from 'slate';
 import {
     DOMElement,
     DOMRange,
@@ -68,7 +68,7 @@ import {
 } from '../../utils';
 import { HAS_BEFORE_INPUT_SUPPORT, IS_ANDROID, IS_CHROME, IS_FIREFOX, IS_SAFARI } from '../../utils/environment';
 import Hotkeys from '../../utils/hotkeys';
-import { getSelectableElement, isElementSelection } from '../../utils/element-point';
+import { isElementSelection } from '../../utils/element-point';
 import { restoreDom } from '../../utils/restore-dom';
 import {
     calcBusinessTop,
@@ -128,7 +128,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
     isComposing = false;
     isDraggingInternally = false;
-    private draggedElement?: PathRef;
     isUpdatingSelection = false;
     latestElement = null as DOMElement | null;
 
@@ -296,7 +295,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             IS_READ_ONLY.set(this.editor, this.readonly);
             if (this.readonly) {
                 this.interruptComposition();
-                this.clearInternalDrag();
                 if (AngularEditor.isElementSelected(this.editor)) {
                     Transforms.deselect(this.editor);
                 }
@@ -1590,9 +1588,9 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             try {
                 event.preventDefault();
 
-                // IMEs can delete provisional composition text before committing it. Never remove the block for this.
+                // Native drag and IME cleanup do not request deletion of the selected element.
                 if (isElementSelection(selection) && type.startsWith('delete')) {
-                    if (type !== 'deleteByComposition' && type !== 'deleteCompositionText') {
+                    if (type !== 'deleteByComposition' && type !== 'deleteCompositionText' && type !== 'deleteByDrag') {
                         editor.deleteSelectedElement();
                     }
                     return;
@@ -1982,9 +1980,11 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 Transforms.select(this.editor, range);
             }
 
-            this.draggedElement?.unref();
-            const selected = AngularEditor.getSelectedElement(this.editor);
-            this.draggedElement = selected ? Editor.pathRef(this.editor, selected[1]) : undefined;
+            // A whole-element caret is not a draggable text fragment. Leave native and custom drag data intact.
+            if (isElementSelection(this.editor.selection)) {
+                return;
+            }
+
             this.isDraggingInternally = true;
 
             AngularEditor.setFragmentData(this.editor, event.dataTransfer!, 'drag');
@@ -1995,24 +1995,26 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         const editor = this.editor;
         if (!this.readonly && AngularEditor.hasTarget(this.editor, event.target) && !this.isDOMEventHandled(event, this.drop)) {
             event.preventDefault();
-            const draggedRange = this.isDraggingInternally ? editor.selection : null;
-            const source = this.draggedElement;
-            try {
-                const range = AngularEditor.findEventRange(editor, event);
-                if (source) {
-                    this.dropSelectedElement(source, range.focus);
-                    return;
+            // Keep a reference to the dragged range before updating selection
+            const draggedRange = editor.selection;
+
+            // Find the range where the drop happened
+            const range = AngularEditor.findEventRange(editor, event);
+            const data = event.dataTransfer;
+
+            Transforms.select(editor, range);
+
+            if (this.isDraggingInternally) {
+                if (draggedRange && !isElementSelection(draggedRange)) {
+                    Transforms.delete(editor, {
+                        at: draggedRange
+                    });
                 }
-                if (isElementSelection(draggedRange)) return;
-                Transforms.select(editor, range);
-                if (draggedRange) {
-                    Transforms.delete(editor, { at: draggedRange });
-                }
-            } finally {
-                this.clearInternalDrag();
+
+                this.isDraggingInternally = false;
             }
 
-            AngularEditor.insertData(editor, event.dataTransfer!);
+            AngularEditor.insertData(editor, data!);
 
             // When dragging from another source into the editor, it's possible
             // that the current editor does not have focus.
@@ -2022,39 +2024,14 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         }
     }
 
-    private dropSelectedElement(source: PathRef, target: Point) {
-        const editor = this.editor;
-        const path = source.current;
-        if (!path || Path.isCommon(path, target.path)) return;
-        const entry = getSelectableElement(editor, path);
-        if (!entry || Editor.void(editor, { at: target })) return;
-
-        // insertFragment would merge the block's text into the destination paragraph.
-        // Check the insertion before removing the source in case a plugin rejects the drop.
-        Editor.withoutNormalizing(editor, () => {
-            Transforms.insertNodes(editor, entry[0], { at: target, select: true });
-            const inserted = Editor.above(editor, { match: node => node === entry[0] });
-            if (inserted && source.current && !Path.equals(source.current, inserted[1])) {
-                Transforms.removeNodes(editor, { at: source.current });
-            }
-        });
-        AngularEditor.focus(editor);
-    }
-
-    private clearInternalDrag() {
-        this.draggedElement?.unref();
-        this.draggedElement = undefined;
-        this.isDraggingInternally = false;
-    }
-
     private onDOMDragEnd(event: DragEvent) {
-        if (!this.isDraggingInternally) return;
-        try {
-            if (!this.readonly && AngularEditor.hasTarget(this.editor, event.target)) {
-                this.isDOMEventHandled(event, this.dragEnd);
-            }
-        } finally {
-            this.clearInternalDrag();
+        if (
+            !this.readonly &&
+            this.isDraggingInternally &&
+            AngularEditor.hasTarget(this.editor, event.target) &&
+            !this.isDOMEventHandled(event, this.dragEnd)
+        ) {
+            this.isDraggingInternally = false;
         }
     }
 
@@ -2435,7 +2412,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     //#endregion
 
     ngOnDestroy() {
-        this.clearInternalDrag();
         this.isComposing = false;
         this.composition = null;
         this.editorResizeObserver?.disconnect();

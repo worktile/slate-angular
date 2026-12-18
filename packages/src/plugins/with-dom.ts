@@ -325,6 +325,9 @@ const customToSlateRange = <T extends boolean>(
     }
 
     let range = normalizeElementRange(editor as Editor, { anchor, focus });
+    if (!range) {
+        return null as T extends true ? Range | null : Range;
+    }
     // if the selection is a hanging range that ends in a void
     // and the DOM focus is an Element
     // (meaning that the selection ends before the element)

@@ -236,7 +236,10 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
         if (op.type === 'set_selection' && op.newProperties) {
             const next = { ...e.selection, ...op.newProperties } as Range;
             const normalized = normalizeElementRange(e, next);
-            if (normalized !== next) {
+            if (!normalized) {
+                if (!e.selection) return;
+                op = { type: 'set_selection', properties: e.selection, newProperties: null };
+            } else if (normalized !== next) {
                 op = { type: 'set_selection', properties: e.selection, newProperties: normalized };
             }
         }
