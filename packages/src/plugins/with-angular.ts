@@ -11,7 +11,8 @@ import {
     isInvalidTable,
     VIRTUAL_SCROLL_DEFAULT_BLOCK_HEIGHT
 } from '../utils';
-import { setClipboardData } from '../utils/clipboard/clipboard';
+import { getClipboardData, setClipboardData } from '../utils/clipboard/clipboard';
+import { isElementSelectionRange } from '../utils/element-point';
 import { AngularEditor } from './angular-editor';
 import { withElementSelection } from './with-element-selection';
 import { Key, NODE_TO_KEY, withDOM } from 'slate-dom';
@@ -147,6 +148,33 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
                 }
             }
         }
+    };
+
+    // Clipboard reads can outlive the original text selection. Recheck the
+    // destination after each await, including before the plain-text fallback.
+    e.insertData = async data => {
+        const inserted = await e.customInsertFragmentData(data, null);
+        if (!inserted && !isElementSelectionRange(e.selection)) {
+            e.insertTextData(data);
+        }
+    };
+
+    e.customInsertFragmentData = async (data, context) => {
+        const clipboard = context ?? (await getClipboardData(data));
+        if (!clipboard?.elements || isElementSelectionRange(e.selection)) return false;
+        e.insertFragment(clipboard.elements);
+        return true;
+    };
+
+    e.customInsertTextData = async data => {
+        const clipboard = await getClipboardData(data);
+        if (!clipboard?.text || isElementSelectionRange(e.selection)) return false;
+        const lines = clipboard.text.split(/\r\n|\r|\n/);
+        for (const [index, line] of lines.entries()) {
+            if (index) Transforms.splitNodes(e, { always: true });
+            e.insertText(line);
+        }
+        return true;
     };
 
     e.onKeydown = () => {};

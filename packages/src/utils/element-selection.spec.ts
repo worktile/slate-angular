@@ -591,6 +591,37 @@ describe('Element Selection (Node Selection)', () => {
         expect(editor.children).toEqual([paragraph]);
     }));
 
+    it('should paste a Slate fragment at a text caret without falling back to plain text', fakeAsync(() => {
+        const editor = component.editor;
+        selectComposite();
+        const data = new DataTransfer();
+        editor.setFragmentData(data);
+        const fragment = editor.getFragment();
+        Transforms.select(editor, Editor.start(editor, [0]));
+        const insertFragment = spyOn(editor, 'insertFragment');
+        const insertTextData = spyOn(editor, 'insertTextData');
+        editor.insertData(data);
+        flush();
+        expect(insertFragment).toHaveBeenCalledOnceWith(fragment);
+        expect(insertTextData).not.toHaveBeenCalled();
+    }));
+
+    it('should skip both fragment insertion and text fallback if the selection changes to a whole element', fakeAsync(() => {
+        const editor = component.editor;
+        selectComposite();
+        const data = new DataTransfer();
+        editor.setFragmentData(data);
+        Transforms.select(editor, Editor.start(editor, [0]));
+        const insertFragment = spyOn(editor, 'insertFragment');
+        const insertTextData = spyOn(editor, 'insertTextData');
+        editor.insertData(data);
+        AngularEditor.selectElement(editor, [1]);
+        flush();
+        expect(insertFragment).not.toHaveBeenCalled();
+        expect(insertTextData).not.toHaveBeenCalled();
+        expect(AngularEditor.isElementSelected(editor)).toBeTrue();
+    }));
+
     it('should recheck selection after reading multiline clipboard data', fakeAsync(() => {
         const editor = component.editor;
         const original = editor.children;

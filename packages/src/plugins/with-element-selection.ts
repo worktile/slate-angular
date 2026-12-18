@@ -1,6 +1,5 @@
 import { Editor, Element, Node, Path, Point, Range, Transforms } from 'slate';
 import type { AngularEditor } from './angular-editor';
-import { getClipboardData } from '../utils/clipboard/clipboard';
 import { setElementClipboardData } from '../utils/clipboard/element';
 import {
     getElementSelectionPath,
@@ -170,7 +169,8 @@ function withElementInput(editor: AngularEditor) {
 }
 
 function withElementClipboard(editor: AngularEditor) {
-    const { getFragment, setFragmentData, insertFragmentData, insertTextData } = editor;
+    const { getFragment, setFragmentData, insertData, insertFragmentData, insertTextData, customInsertFragmentData, customInsertTextData } =
+        editor;
 
     editor.getFragment = () => {
         if (!isElementSelectionRange(editor.selection)) return getFragment();
@@ -186,31 +186,13 @@ function withElementClipboard(editor: AngularEditor) {
         }
     };
 
-    editor.insertData = async data => {
+    editor.insertData = data => {
         if (isElementSelectionRange(editor.selection)) return;
-        if (!(await editor.customInsertFragmentData(data, null)) && !isElementSelectionRange(editor.selection)) {
-            editor.insertTextData(data);
-        }
+        return insertData(data);
     };
     editor.insertFragmentData = data => !isElementSelectionRange(editor.selection) && insertFragmentData(data);
     editor.insertTextData = data => !isElementSelectionRange(editor.selection) && insertTextData(data);
-
-    editor.customInsertFragmentData = async (data, context) => {
-        if (isElementSelectionRange(editor.selection)) return false;
-        const clipboard = context ?? (await getClipboardData(data));
-        if (!clipboard?.elements || isElementSelectionRange(editor.selection)) return false;
-        editor.insertFragment(clipboard.elements);
-        return true;
-    };
-    editor.customInsertTextData = async data => {
-        if (isElementSelectionRange(editor.selection)) return false;
-        const clipboard = await getClipboardData(data);
-        if (!clipboard?.text || isElementSelectionRange(editor.selection)) return false;
-        const lines = clipboard.text.split(/\r\n|\r|\n/);
-        for (const [index, line] of lines.entries()) {
-            if (index) Transforms.splitNodes(editor, { always: true });
-            editor.insertText(line);
-        }
-        return true;
-    };
+    editor.customInsertFragmentData = (data, context) =>
+        isElementSelectionRange(editor.selection) ? Promise.resolve(false) : customInsertFragmentData(data, context);
+    editor.customInsertTextData = data => (isElementSelectionRange(editor.selection) ? Promise.resolve(false) : customInsertTextData(data));
 }
