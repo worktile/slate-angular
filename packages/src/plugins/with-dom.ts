@@ -6,7 +6,7 @@ import {
     isSelectedElementPoint,
     normalizeElementRange
 } from '../utils/element-point';
-import { getOrCreateElementSelectNode, isElementSelectNode } from '../utils/element-selection';
+import { getOrCreateElementSelectNode, isElementSelectNode } from '../utils/element-selection-dom';
 import { BasePoint, BaseRange, Editor, Node, Point, Range, Element, NodeEntry, point } from 'slate';
 import {
     DOMEditor,
@@ -26,7 +26,7 @@ import {
     NODE_TO_PARENT,
     normalizeDOMPoint
 } from 'slate-dom';
-import { AngularEditor } from './angular-editor';
+import type { AngularEditor } from './angular-editor';
 
 export interface CustomDOMEditor extends DOMEditor {
     hasEditableTarget: (editor: CustomDOMEditor, target: EventTarget | null) => target is DOMNode;
@@ -177,7 +177,7 @@ const customToSlatePoint = <T extends boolean>(
     let offset = 0;
 
     if (isElementSelectNode(domPoint[0]) || isElementSelectNode(nearestNode)) {
-        if (CustomDOMEditor.isElementSelected(editor) && editor.selection) {
+        if (editor.selection && getSelectedElement(editor)) {
             return editor.selection.anchor;
         }
     }
@@ -415,9 +415,6 @@ export const CustomDOMEditor = {
         return (
             editor.selection?.anchor?.offset === ElementPointOffset.After && editor.selection?.focus?.offset === ElementPointOffset.After
         );
-    },
-    isElementSelected(editor: AngularEditor) {
-        return !!getSelectedElement(editor);
     },
     getCardCursorNode(
         editor: AngularEditor,

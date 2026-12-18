@@ -8,7 +8,7 @@ import { configureBasicEditableTestingModule } from '../testing';
 import { BaseElementComponent } from '../view/base';
 import { getClipboardFromHTMLText } from './clipboard/clipboard';
 import { ELEMENT_TO_COMPONENT } from './weak-maps';
-import { SLATE_ELEMENT_SELECT_ATTR } from './element-selection';
+import { SLATE_ELEMENT_SELECT_ATTR } from './element-selection-dom';
 
 @Component({
     selector: 'div[testCompositeBlock]',
@@ -363,6 +363,58 @@ describe('Element Selection (Node Selection)', () => {
         editor.insertText('x');
         flush();
         expect((editor.children[0] as any).children[0].text).toBe('xBefore composite block');
+    }));
+
+    it('should guard explicit element points and ranges while allowing edits at a real text point', fakeAsync(() => {
+        const editor = component.editor;
+        selectComposite();
+        const selection = editor.selection!;
+        const original = editor.children;
+        editor.insertText('x', { at: selection });
+        editor.insertFragment([{ text: 'paste' }], { at: selection.anchor });
+        Transforms.insertNodes(editor, { type: 'paragraph', children: [{ text: 'file' }] } as Element, { at: selection });
+        Transforms.insertText(editor, 'x', { at: selection.anchor });
+        expect(editor.children).toBe(original);
+        editor.insertText('x', { at: Editor.start(editor, [0]) });
+        flush();
+        expect(Editor.string(editor, [0])).toBe('xBefore composite block');
+        Transforms.delete(editor, { at: Editor.start(editor, [0]) });
+        expect(Editor.string(editor, [0])).toBe('Before composite block');
+        expect(editor.selection).toEqual(selection);
+    }));
+
+    it('should delete the selected block via Transforms.delete and respect an explicit different target', fakeAsync(() => {
+        const editor = component.editor;
+        const paragraph = editor.children[0];
+        const other = { type: 'composite', children: [{ type: 'paragraph', children: [{ text: 'Other' }] }] } as any;
+        Transforms.insertNodes(editor, other, { at: [2] });
+        AngularEditor.selectElement(editor, [2]);
+        const target = editor.selection!.anchor;
+        AngularEditor.selectElement(editor, [1]);
+        Transforms.delete(editor, { at: { ...target, path: [0, 0] } });
+        expect(editor.children[0]).toBe(paragraph);
+        Transforms.delete(editor, { at: target });
+        expect(editor.children.length).toBe(2);
+        expect(Editor.string(editor, [1])).toBe('Inside composite body');
+        expect(AngularEditor.isElementSelected(editor)).toBeTrue();
+        Transforms.delete(editor);
+        flush();
+        expect(editor.children).toEqual([paragraph]);
+    }));
+
+    it('should recheck selection after reading multiline clipboard data', fakeAsync(() => {
+        const editor = component.editor;
+        const original = editor.children;
+        Transforms.select(editor, Editor.start(editor, [0]));
+        const data = new DataTransfer();
+        data.setData('text/plain', 'first\nsecond');
+        let inserted: boolean | undefined;
+        editor.customInsertTextData(data).then(result => (inserted = result));
+        AngularEditor.selectElement(editor, [1]);
+        flush();
+        expect(inserted).toBeFalse();
+        expect(editor.children).toBe(original);
+        expect(AngularEditor.isElementSelected(editor)).toBeTrue();
     }));
 
     it('should copy and cut the complete composite without its header controls', fakeAsync(() => {

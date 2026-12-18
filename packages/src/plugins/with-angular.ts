@@ -11,11 +11,10 @@ import {
     isInvalidTable,
     VIRTUAL_SCROLL_DEFAULT_BLOCK_HEIGHT
 } from '../utils';
-import { buildHTMLText, getClipboardData, setClipboardData } from '../utils/clipboard/clipboard';
+import { getClipboardData, setClipboardData } from '../utils/clipboard/clipboard';
 import { AngularEditor } from './angular-editor';
 import { withElementSelection } from './with-element-selection';
 import { Key, NODE_TO_KEY, withDOM } from 'slate-dom';
-import { getSelectedElement, isElementSelection, normalizeElementRange } from '../utils/element-point';
 import { getPlainText, isDOMText } from '../utils/dom';
 
 export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x-slate-fragment') => {
@@ -23,32 +22,11 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
     const { apply } = e;
 
     e = withDOM(e, clipboardFormatKey);
-    withElementSelection(e);
 
     e.setFragmentData = (dataTransfer?: Pick<DataTransfer, 'getData' | 'setData'>, originEvent?: OriginEvent) => {
         const { selection } = e;
 
         if (!selection) {
-            return;
-        }
-
-        if (isElementSelection(selection)) {
-            const entry = getSelectedElement(e);
-            if (entry) {
-                // The native range is a hidden caret. Serialize the model, excluding controls and other editor chrome.
-                const elements = [entry[0]];
-                const text = getPlainTextFromFragment(e, elements);
-                const wrapper = document.createElement('div');
-                const content = wrapper.appendChild(document.createElement('div'));
-                content.style.whiteSpace = 'pre-wrap';
-                content.textContent = text;
-                if (dataTransfer) {
-                    dataTransfer.setData('text/html', buildHTMLText(wrapper, content, elements));
-                    dataTransfer.setData('text/plain', text);
-                } else {
-                    setClipboardData({ text, elements }, wrapper, content);
-                }
-            }
             return;
         }
 
@@ -160,9 +138,7 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
     e.deleteCutData = () => {
         const { selection } = editor;
         if (selection) {
-            if (isElementSelection(selection)) {
-                e.deleteSelectedElement();
-            } else if (Range.isExpanded(selection)) {
+            if (Range.isExpanded(selection)) {
                 Editor.deleteFragment(editor);
             } else {
                 const node = Node.parent(editor, selection.anchor.path);
@@ -174,7 +150,7 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
     };
 
     e.insertData = async (data: DataTransfer) => {
-        if (!isElementSelection(e.selection) && !(await e.customInsertFragmentData(data, null))) {
+        if (!(await e.customInsertFragmentData(data, null))) {
             e.insertTextData(data);
         }
     };
@@ -184,7 +160,7 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
          * Checking copied fragment from application/x-slate-fragment or data-slate-fragment
          */
         const clipboardData = contextClipboardData || (await getClipboardData(data));
-        if (!isElementSelection(e.selection) && clipboardData && clipboardData.elements) {
+        if (clipboardData && clipboardData.elements) {
             e.insertFragment(clipboardData.elements);
             return true;
         }
@@ -194,7 +170,7 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
     e.customInsertTextData = async (data: DataTransfer): Promise<boolean> => {
         const clipboardData = await getClipboardData(data);
 
-        if (!isElementSelection(e.selection) && clipboardData && clipboardData.text) {
+        if (clipboardData && clipboardData.text) {
             const lines = clipboardData.text.split(/\r\n|\r|\n/);
             let split = false;
 
@@ -230,19 +206,6 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
     // exist issue for move operation in withDOM
     e.apply = (op: Operation) => {
         const matches: [Path | PathRef, Key][] = [];
-
-        // set_selection may change just one endpoint (e.g. Transforms.setPoint).
-        // Normalize the complete range and keep the inverse operation consistent.
-        if (op.type === 'set_selection' && op.newProperties) {
-            const next = { ...e.selection, ...op.newProperties } as Range;
-            const normalized = normalizeElementRange(e, next);
-            if (!normalized) {
-                if (!e.selection) return;
-                op = { type: 'set_selection', properties: e.selection, newProperties: null };
-            } else if (normalized !== next) {
-                op = { type: 'set_selection', properties: e.selection, newProperties: normalized };
-            }
-        }
 
         switch (op.type) {
             case 'insert_text':
@@ -314,9 +277,7 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
 
     e.isFloating = element => false;
 
-    e.isSelectableElement = () => false;
-
-    return e;
+    return withElementSelection(e);
 };
 
 const getMatches = (editor: AngularEditor, path: Path): [Path, Key][] => {

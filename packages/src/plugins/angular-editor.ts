@@ -31,7 +31,6 @@ export interface AngularEditor extends CustomDOMEditor {
 
 export const AngularEditor = {
     ...CustomDOMEditor,
-    getSelectedElement,
     /**
      * handle editor error.
      */
@@ -100,6 +99,10 @@ export const AngularEditor = {
             editor,
             createElementPoint(path, options.direction === 'left' ? ElementPointOffset.Before : ElementPointOffset.After)
         );
+    },
+    getSelectedElement,
+    isElementSelected(editor: AngularEditor) {
+        return !!getSelectedElement(editor);
     },
     /**
      * Select a whole Slate Element (node selection) without placing a caret inside its children.

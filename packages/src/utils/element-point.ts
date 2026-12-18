@@ -1,4 +1,4 @@
-import { Editor, Element, Node, NodeEntry, Path, Point, Range, Text } from 'slate';
+import { Editor, Element, Location, Node, NodeEntry, Path, Point, Range, Text } from 'slate';
 import type { AngularEditor } from '../plugins/angular-editor';
 
 export enum ElementPointOffset {
@@ -15,8 +15,14 @@ export function isSelectedElementPoint(point: Point): boolean {
     return point.offset === ElementPointOffset.Selected;
 }
 
-export function isElementSelection(selection: Range | null): boolean {
+export function isElementSelectionRange(selection: Range | null): boolean {
     return !!selection && isSelectedElementPoint(selection.anchor) && Range.isCollapsed(selection);
+}
+
+// Explicit locations can be points, ranges (including partially extended ones), or ordinary paths.
+export function hasElementPoint(at: Location | null): boolean {
+    if (!at || Path.isPath(at)) return false;
+    return Point.isPoint(at) ? isSelectedElementPoint(at) : isSelectedElementPoint(at.anchor) || isSelectedElementPoint(at.focus);
 }
 
 export function getSelectableElement(editor: AngularEditor, path: Path): NodeEntry<Element> | null {
@@ -25,7 +31,9 @@ export function getSelectableElement(editor: AngularEditor, path: Path): NodeEnt
 }
 
 export function getSelectedElement(editor: AngularEditor): NodeEntry<Element> | null {
-    return editor.selection && isElementSelection(editor.selection) ? getSelectableElement(editor, editor.selection.anchor.path) : null;
+    return editor.selection && isElementSelectionRange(editor.selection)
+        ? getSelectableElement(editor, editor.selection.anchor.path)
+        : null;
 }
 
 // An expanded selection must have text endpoints. Keep the whole selected element

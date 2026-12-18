@@ -20,7 +20,7 @@ import {
     VIRTUAL_TOP_HEIGHT_CLASS_NAME
 } from '../../utils/virtual-scroll';
 import { hasBeforeDomMove } from '../view-interface';
-import { isElementSelection } from '../../utils/element-point';
+import { isElementSelectionRange } from '../../utils/element-point';
 
 export const PRE_RENDERING_ELEMENT_ON_TOP_CLASS = 'pre-rendering-element-on-top';
 
@@ -370,13 +370,19 @@ export function getContext(
     }
 }
 
+export function createChildrenContext(context: SlateElementContext): SlateChildrenContext {
+    // Custom renderers may omit childrenSelection. An explicit null stops propagation at the selected element.
+    const { element, childrenSelection = context.selection, decorations, decorate, readonly } = context;
+    return { parent: element, selection: childrenSelection, decorations, decorate, readonly };
+}
+
 export function getCommonContext(
     index: number,
     item: Descendant,
     parentPath: Path,
     viewContext: SlateViewContext,
     childrenContext: SlateChildrenContext
-): { selection: Range | null; childrenSelection?: Range | null; decorations: Range[] } {
+): { selection: Range | null; childrenSelection: Range | null; decorations: Range[] } {
     const p = parentPath.concat(index);
     try {
         const ds = childrenContext.decorate([item, p]);
@@ -384,18 +390,15 @@ export function getCommonContext(
         if (childrenContext.selection || childrenContext.decorations.length > 0) {
             const range = Editor.range(viewContext.editor, p);
             const { selection } = childrenContext;
-            let sel: Range | null = null;
-            let childrenSelection: Range | null | undefined;
-            if (selection && isElementSelection(selection)) {
+            let sel: Range | null;
+            let childrenSelection: Range | null;
+            if (selection && isElementSelectionRange(selection)) {
                 const target = selection.anchor.path;
-                if (Path.equals(p, target)) {
-                    sel = selection;
-                    childrenSelection = null;
-                } else if (Path.isAncestor(p, target)) {
-                    childrenSelection = selection;
-                }
-            } else if (selection) {
-                sel = Range.intersection(range, selection);
+                sel = Path.equals(p, target) ? selection : null;
+                childrenSelection = Path.isAncestor(p, target) ? selection : null;
+            } else {
+                sel = selection && Range.intersection(range, selection);
+                childrenSelection = sel;
             }
             for (const dec of childrenContext.decorations) {
                 const d = Range.intersection(dec, range);
@@ -405,14 +408,14 @@ export function getCommonContext(
             }
             return { selection: sel, childrenSelection, decorations: ds };
         } else {
-            return { selection: null, decorations: ds };
+            return { selection: null, childrenSelection: null, decorations: ds };
         }
     } catch (error) {
         viewContext.editor.onError({
             code: SlateErrorCode.GetStartPointError,
             nativeError: error
         });
-        return { selection: null, decorations: [] };
+        return { selection: null, childrenSelection: null, decorations: [] };
     }
 }
 
@@ -462,14 +465,18 @@ export function memoizedContext(
     }
 }
 
+function sameSelection(a: Range | null | undefined, b: Range | null | undefined) {
+    return a === b || (!!a && !!b && Range.equals(a, b));
+}
+
 export function memoizedElementContext(viewContext: SlateViewContext, prev: SlateElementContext, next: SlateElementContext) {
     return (
         prev.element === next.element &&
-        prev.childrenSelection === next.childrenSelection &&
+        sameSelection(prev.childrenSelection, next.childrenSelection) &&
         (!viewContext.isStrictDecorate || prev.decorate === next.decorate) &&
         prev.readonly === next.readonly &&
         isDecoratorRangeListEqual(prev.decorations, next.decorations) &&
-        (prev.selection === next.selection || (!!prev.selection && !!next.selection && Range.equals(prev.selection, next.selection)))
+        sameSelection(prev.selection, next.selection)
     );
 }
 

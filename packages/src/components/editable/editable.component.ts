@@ -68,7 +68,7 @@ import {
 } from '../../utils';
 import { HAS_BEFORE_INPUT_SUPPORT, IS_ANDROID, IS_CHROME, IS_FIREFOX, IS_SAFARI } from '../../utils/environment';
 import Hotkeys from '../../utils/hotkeys';
-import { isElementSelection } from '../../utils/element-point';
+import { isElementSelectionRange } from '../../utils/element-point';
 import { restoreDom } from '../../utils/restore-dom';
 import {
     calcBusinessTop,
@@ -934,7 +934,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     calculateVirtualScrollSelection(selection: Selection) {
         if (selection) {
             const isBlockCardCursor = AngularEditor.isBlockCardLeftCursor(this.editor) || AngularEditor.isBlockCardRightCursor(this.editor);
-            const isFakeBlockPoint = isBlockCardCursor || isElementSelection(selection);
+            const isFakeBlockPoint = isBlockCardCursor || isElementSelectionRange(selection);
             const indics = this.inViewportIndics;
             if (indics.length > 0) {
                 const currentVisibleRange: Range = {
@@ -1526,7 +1526,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         const { inputType: type } = event;
         const data = event.dataTransfer || event.data || undefined;
         // Android's composition path inserts directly at the native range, which may be the hidden element caret.
-        if (IS_ANDROID && !isElementSelection(selection)) {
+        if (IS_ANDROID && !isElementSelectionRange(selection)) {
             let targetRange: Range | null = null;
             let [nativeTargetRange] = event.getTargetRanges();
             if (nativeTargetRange) {
@@ -1589,7 +1589,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 event.preventDefault();
 
                 // Native drag and IME cleanup do not request deletion of the selected element.
-                if (isElementSelection(selection) && type.startsWith('delete')) {
+                if (isElementSelectionRange(selection) && type.startsWith('delete')) {
                     if (type !== 'deleteByComposition' && type !== 'deleteCompositionText' && type !== 'deleteByDrag') {
                         editor.deleteSelectedElement();
                     }
@@ -1981,7 +1981,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             }
 
             // A whole-element caret is not a draggable text fragment. Leave native and custom drag data intact.
-            if (isElementSelection(this.editor.selection)) {
+            if (isElementSelectionRange(this.editor.selection)) {
                 return;
             }
 
@@ -2005,7 +2005,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             Transforms.select(editor, range);
 
             if (this.isDraggingInternally) {
-                if (draggedRange && !isElementSelection(draggedRange)) {
+                if (draggedRange && !isElementSelectionRange(draggedRange)) {
                     Transforms.delete(editor, {
                         at: draggedRange
                     });
@@ -2104,7 +2104,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 // properly. In Chrome, the selection isn't properly extended.
                 // And in Firefox, the selection isn't properly collapsed.
                 // (2017/10/17)
-                if (isElementSelection(selection) && (Hotkeys.isMoveUp(nativeEvent) || Hotkeys.isMoveDown(nativeEvent))) {
+                if (isElementSelectionRange(selection) && (Hotkeys.isMoveUp(nativeEvent) || Hotkeys.isMoveDown(nativeEvent))) {
                     event.preventDefault();
                     Transforms.move(editor, { reverse: nativeEvent.key === 'ArrowUp' });
                     return;
@@ -2210,7 +2210,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                     return;
                 }
 
-                if (isElementSelection(selection)) {
+                if (isElementSelectionRange(selection)) {
                     if (Hotkeys.isDeleteBackward(nativeEvent) || Hotkeys.isDeleteForward(nativeEvent)) {
                         event.preventDefault();
                         editor.deleteSelectedElement();

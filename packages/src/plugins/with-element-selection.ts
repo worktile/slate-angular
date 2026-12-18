@@ -1,28 +1,66 @@
-import { Editor, Transforms } from 'slate';
-import { getSelectedElement, isElementSelection } from '../utils/element-point';
+import { Editor, Path, Range, Transforms } from 'slate';
 import type { AngularEditor } from './angular-editor';
+import { buildHTMLText, setClipboardData } from '../utils/clipboard/clipboard';
+import { getPlainTextFromFragment } from '../utils/visible-selection';
+import {
+    getSelectableElement,
+    getSelectedElement,
+    hasElementPoint,
+    isElementSelectionRange,
+    isSelectedElementPoint,
+    normalizeElementRange
+} from '../utils/element-point';
 
-export function withElementSelection(editor: AngularEditor) {
-    const {
-        deleteBackward,
-        deleteForward,
-        deleteFragment,
-        insertText,
-        insertBreak,
-        insertSoftBreak,
-        insertFragment,
-        insertTextData,
-        insertNodes,
-        getFragment,
-        getMarks,
-        addMark,
-        removeMark,
-        move
-    } = editor;
+export function withElementSelection<T extends AngularEditor>(editor: T): T {
+    const { apply, move } = editor;
+    editor.isSelectableElement = () => false;
+
+    editor.apply = op => {
+        // Transforms.insertText bypasses editor.insertText and applies insert_text directly.
+        if (op.type === 'insert_text' && isSelectedElementPoint(op)) return;
+        // set_selection may change just one endpoint (e.g. Transforms.setPoint).
+        // Normalize the complete range and keep the inverse operation consistent.
+        if (op.type === 'set_selection' && op.newProperties) {
+            const next = { ...editor.selection, ...op.newProperties } as Range;
+            const normalized = normalizeElementRange(editor, next);
+            if (!normalized) {
+                if (!editor.selection) return;
+                op = { type: 'set_selection', properties: editor.selection, newProperties: null };
+            } else if (normalized !== next) {
+                op = { type: 'set_selection', properties: editor.selection, newProperties: normalized };
+            }
+        }
+
+        apply(op);
+    };
+
+    editor.move = options => {
+        if (!isElementSelectionRange(editor.selection)) return move(options);
+        const entry = getSelectedElement(editor);
+        if (!entry) return;
+        const { reverse, edge, unit, distance } = options ?? {};
+        const target = reverse ? Editor.before(editor, entry[1], { unit, distance }) : Editor.after(editor, entry[1], { unit, distance });
+        if (!target) return;
+        if (edge) {
+            const key = edge === 'anchor' || edge === 'start' ? 'anchor' : 'focus';
+            Transforms.setSelection(editor, { [key]: target });
+        } else {
+            Transforms.select(editor, target);
+        }
+    };
+
+    withElementDeletion(editor);
+    withElementInput(editor);
+    withElementClipboard(editor);
+    return editor;
+}
+
+function withElementDeletion(editor: AngularEditor) {
+    const { delete: deleteAt, deleteBackward, deleteForward, deleteFragment, deleteCutData } = editor;
 
     // Never fall through to a text command with a stale element point.
     editor.deleteSelectedElement = () => {
-        if (!isElementSelection(editor.selection)) {
+        if (!isElementSelectionRange(editor.selection)) {
             return;
         }
         const entry = getSelectedElement(editor);
@@ -33,66 +71,112 @@ export function withElementSelection(editor: AngularEditor) {
         }
     };
 
+    editor.delete = options => {
+        const at = options?.at ?? editor.selection;
+        if (!at || !hasElementPoint(at) || Path.isPath(at)) return deleteAt(options);
+
+        // A mixed range is not an instruction to remove either endpoint's entire block.
+        if (Range.isRange(at) && !Range.isCollapsed(at)) return;
+        const point = Range.isRange(at) ? at.anchor : at;
+        if (editor.selection && isElementSelectionRange(editor.selection) && Path.equals(point.path, editor.selection.anchor.path)) {
+            return editor.deleteSelectedElement();
+        }
+        const target = getSelectableElement(editor, point.path);
+        if (target) Transforms.removeNodes(editor, { at: target[1] });
+    };
+
     editor.deleteBackward = unit => {
-        if (isElementSelection(editor.selection)) return editor.deleteSelectedElement();
+        if (isElementSelectionRange(editor.selection)) return editor.deleteSelectedElement();
         deleteBackward(unit);
     };
     editor.deleteForward = unit => {
-        if (isElementSelection(editor.selection)) return editor.deleteSelectedElement();
+        if (isElementSelectionRange(editor.selection)) return editor.deleteSelectedElement();
         deleteForward(unit);
     };
     editor.deleteFragment = options => {
-        if (isElementSelection(editor.selection)) return editor.deleteSelectedElement();
+        if (isElementSelectionRange(editor.selection)) return editor.deleteSelectedElement();
         deleteFragment(options);
     };
+    editor.deleteCutData = () => {
+        if (isElementSelectionRange(editor.selection)) return editor.deleteSelectedElement();
+        deleteCutData();
+    };
+}
+
+function withElementInput(editor: AngularEditor) {
+    const { getMarks, addMark, removeMark, insertText, insertBreak, insertSoftBreak, insertFragment, insertNodes, splitNodes } = editor;
+
+    // Toolbar queries must not ask Slate for a text leaf at the element path.
+    editor.getMarks = () => (isElementSelectionRange(editor.selection) ? null : getMarks());
+    editor.addMark = (key, value) => {
+        if (!isElementSelectionRange(editor.selection)) addMark(key, value);
+    };
+    editor.removeMark = key => {
+        if (!isElementSelectionRange(editor.selection)) removeMark(key);
+    };
+
+    // Validate the actual destination, including callers that pass the current selection explicitly.
+    editor.insertText = (text, options) => {
+        if (!hasElementPoint(options?.at ?? editor.selection)) insertText(text, options);
+    };
+    editor.insertBreak = () => {
+        if (!isElementSelectionRange(editor.selection)) insertBreak();
+    };
+    editor.insertSoftBreak = () => {
+        if (!isElementSelectionRange(editor.selection)) insertSoftBreak();
+    };
+    editor.insertFragment = (fragment, options) => {
+        if (!hasElementPoint(options?.at ?? editor.selection)) insertFragment(fragment, options);
+    };
+    editor.insertNodes = (nodes, options) => {
+        if (!hasElementPoint(options?.at ?? editor.selection)) insertNodes(nodes, options);
+    };
+    editor.splitNodes = options => {
+        if (!hasElementPoint(options?.at ?? editor.selection)) splitNodes(options);
+    };
+}
+
+function withElementClipboard(editor: AngularEditor) {
+    const { getFragment, setFragmentData, insertData, insertTextData, customInsertFragmentData, customInsertTextData } = editor;
+
     editor.getFragment = () => {
-        if (!isElementSelection(editor.selection)) return getFragment();
+        if (!isElementSelectionRange(editor.selection)) return getFragment();
         const entry = getSelectedElement(editor);
         return entry ? [entry[0]] : [];
     };
 
-    // Toolbar queries must not ask Slate for a text leaf at the element path.
-    editor.getMarks = () => (isElementSelection(editor.selection) ? null : getMarks());
-    editor.addMark = (key, value) => {
-        if (!isElementSelection(editor.selection)) addMark(key, value);
-    };
-    editor.removeMark = key => {
-        if (!isElementSelection(editor.selection)) removeMark(key);
-    };
-
-    // Typing and pasting must not overwrite a composite block. Explicit destinations still work.
-    editor.insertText = (text, options) => {
-        if (options?.at || !isElementSelection(editor.selection)) insertText(text, options);
-    };
-    editor.insertBreak = () => {
-        if (!isElementSelection(editor.selection)) insertBreak();
-    };
-    editor.insertSoftBreak = () => {
-        if (!isElementSelection(editor.selection)) insertSoftBreak();
-    };
-    editor.insertFragment = (fragment, options) => {
-        if (options?.at || !isElementSelection(editor.selection)) insertFragment(fragment, options);
-    };
-    editor.insertNodes = (nodes, options) => {
-        if (options?.at || !isElementSelection(editor.selection)) insertNodes(nodes, options);
-    };
-    editor.insertTextData = data => !isElementSelection(editor.selection) && insertTextData(data);
-
-    editor.move = options => {
-        if (!isElementSelection(editor.selection)) return move(options);
+    editor.setFragmentData = (dataTransfer, origin) => {
+        if (!isElementSelectionRange(editor.selection)) return setFragmentData(dataTransfer, origin);
         const entry = getSelectedElement(editor);
-        if (entry) {
-            const { reverse, edge, unit, distance } = options ?? {};
-            const target = reverse
-                ? Editor.before(editor, entry[1], { unit, distance })
-                : Editor.after(editor, entry[1], { unit, distance });
-            if (!target) return;
-            if (edge) {
-                const key = edge === 'anchor' || edge === 'start' ? 'anchor' : 'focus';
-                Transforms.setSelection(editor, { [key]: target });
-            } else {
-                Transforms.select(editor, target);
-            }
+        if (!entry) return;
+
+        // The native range is a hidden caret. Serialize the model without editor controls.
+        const elements = [entry[0]];
+        const text = getPlainTextFromFragment(editor, elements);
+        const wrapper = document.createElement('div');
+        const content = wrapper.appendChild(document.createElement('div'));
+        content.style.whiteSpace = 'pre-wrap';
+        content.textContent = text;
+        if (dataTransfer) {
+            dataTransfer.setData('text/html', buildHTMLText(wrapper, content, elements));
+            dataTransfer.setData('text/plain', text);
+        } else {
+            setClipboardData({ text, elements }, wrapper, content);
         }
+    };
+
+    editor.insertData = data => {
+        if (!isElementSelectionRange(editor.selection)) return insertData(data);
+    };
+    editor.insertTextData = data => !isElementSelectionRange(editor.selection) && insertTextData(data);
+
+    // The selection can change while reading the clipboard. Input commands guard the actual edits too.
+    editor.customInsertFragmentData = async (data, context) => {
+        if (isElementSelectionRange(editor.selection)) return false;
+        return (await customInsertFragmentData(data, context)) && !isElementSelectionRange(editor.selection);
+    };
+    editor.customInsertTextData = async data => {
+        if (isElementSelectionRange(editor.selection)) return false;
+        return (await customInsertTextData(data)) && !isElementSelectionRange(editor.selection);
     };
 }
