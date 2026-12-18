@@ -20,6 +20,7 @@ import {
     VIRTUAL_TOP_HEIGHT_CLASS_NAME
 } from '../../utils/virtual-scroll';
 import { hasBeforeDomMove } from '../view-interface';
+import { getElementSelectionPath } from '../../utils/element-point';
 
 export const PRE_RENDERING_ELEMENT_ON_TOP_CLASS = 'pre-rendering-element-on-top';
 
@@ -369,36 +370,49 @@ export function getContext(
     }
 }
 
+export function createChildrenContext(context: SlateElementContext): SlateChildrenContext {
+    // Custom renderers may omit childrenSelection. An explicit null stops propagation at the selected element.
+    const { element, childrenSelection = context.selection, decorations, decorate, readonly } = context;
+    return { parent: element, selection: childrenSelection, decorations, decorate, readonly };
+}
+
 export function getCommonContext(
     index: number,
     item: Descendant,
     parentPath: Path,
     viewContext: SlateViewContext,
     childrenContext: SlateChildrenContext
-): { selection: Range | null; decorations: Range[] } {
+): { selection: Range | null; childrenSelection: Range | null; decorations: Range[] } {
     const p = parentPath.concat(index);
     try {
-        const ds = childrenContext.decorate([item, p]);
-        // [list-render] performance optimization: reduce the number of calls to the `Editor.range(viewContext.editor, p)` method
-        if (childrenContext.selection || childrenContext.decorations.length > 0) {
-            const range = Editor.range(viewContext.editor, p);
-            const sel = childrenContext.selection && Range.intersection(range, childrenContext.selection);
+        const decorations = childrenContext.decorate([item, p]);
+        const { selection } = childrenContext;
+        const selectedPath = getElementSelectionPath(selection);
+        // Only text selections and decorations need the first and last text leaves.
+        const needsTextRange = (selection !== null && !selectedPath) || childrenContext.decorations.length > 0;
+        const range = needsTextRange ? Editor.range(viewContext.editor, p) : null;
+        if (range) {
             for (const dec of childrenContext.decorations) {
-                const d = Range.intersection(dec, range);
-                if (d) {
-                    ds.push(d);
-                }
+                const intersection = Range.intersection(dec, range);
+                if (intersection) decorations.push(intersection);
             }
-            return { selection: sel, decorations: ds };
-        } else {
-            return { selection: null, decorations: ds };
         }
+
+        if (selectedPath) {
+            return {
+                selection: Path.equals(p, selectedPath) ? selection : null,
+                childrenSelection: Path.isAncestor(p, selectedPath) ? selection : null,
+                decorations
+            };
+        }
+        const textSelection = selection && range && Range.intersection(range, selection);
+        return { selection: textSelection, childrenSelection: textSelection, decorations };
     } catch (error) {
         viewContext.editor.onError({
             code: SlateErrorCode.GetStartPointError,
             nativeError: error
         });
-        return { selection: null, decorations: [] };
+        return { selection: null, childrenSelection: null, decorations: [] };
     }
 }
 
@@ -448,13 +462,18 @@ export function memoizedContext(
     }
 }
 
+function sameSelection(a: Range | null | undefined, b: Range | null | undefined) {
+    return a === b || (!!a && !!b && Range.equals(a, b));
+}
+
 export function memoizedElementContext(viewContext: SlateViewContext, prev: SlateElementContext, next: SlateElementContext) {
     return (
         prev.element === next.element &&
+        sameSelection(prev.childrenSelection, next.childrenSelection) &&
         (!viewContext.isStrictDecorate || prev.decorate === next.decorate) &&
         prev.readonly === next.readonly &&
         isDecoratorRangeListEqual(prev.decorations, next.decorations) &&
-        (prev.selection === next.selection || (!!prev.selection && !!next.selection && Range.equals(prev.selection, next.selection)))
+        sameSelection(prev.selection, next.selection)
     );
 }
 

@@ -68,6 +68,8 @@ import {
 } from '../../utils';
 import { HAS_BEFORE_INPUT_SUPPORT, IS_ANDROID, IS_CHROME, IS_FIREFOX, IS_SAFARI } from '../../utils/environment';
 import Hotkeys from '../../utils/hotkeys';
+import { isElementSelectionRange } from '../../utils/element-point';
+import { isElementSelectionTarget } from '../../utils/element-selection-dom';
 import { restoreDom } from '../../utils/restore-dom';
 import {
     calcBusinessTop,
@@ -90,6 +92,22 @@ import { ListRender, updatePreRenderingElementWidth } from '../../view/render/li
 
 // not correctly clipboardData on beforeinput
 const forceOnDOMPaste = IS_SAFARI;
+
+// Only explicit editing commands may delete a whole element. Drag and IME
+// cleanup also produce delete events, but must leave the selected block intact.
+const ELEMENT_DELETE_INPUT_TYPES = new Set([
+    'deleteByCut',
+    'deleteContent',
+    'deleteContentBackward',
+    'deleteContentForward',
+    'deleteEntireSoftLine',
+    'deleteHardLineBackward',
+    'deleteHardLineForward',
+    'deleteSoftLineBackward',
+    'deleteSoftLineForward',
+    'deleteWordBackward',
+    'deleteWordForward'
+]);
 
 class RemeasureConfig {
     indics!: number[];
@@ -123,7 +141,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
     private destroy$ = new Subject();
     // A fresh object distinguishes consecutive compositions on the same text node.
-    private composition: { element?: HTMLElement } | null = null;
+    private composition: { element?: HTMLElement; startedOnElement?: boolean } | null = null;
 
     isComposing = false;
     isDraggingInternally = false;
@@ -294,6 +312,9 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             IS_READ_ONLY.set(this.editor, this.readonly);
             if (this.readonly) {
                 this.interruptComposition();
+                if (isElementSelectionRange(this.editor.selection)) {
+                    Transforms.deselect(this.editor);
+                }
             }
             this.render();
             this.toSlateSelection();
@@ -338,7 +359,12 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
     writeValue(value: Element[]) {
         if (value && value.length) {
+            // External values bypass Slate operations. A reused path can point at an unrelated block.
+            const selected = AngularEditor.getSelectedElement(this.editor);
             this.editor.children = value;
+            if (isElementSelectionRange(this.editor.selection) && (!selected || Node.getIf(this.editor, selected[1]) !== selected[0])) {
+                this.editor.selection = null;
+            }
             this.initializeContext();
             if (this.isEnabledVirtualScroll()) {
                 const previousInViewportChildren = [...this.inViewportChildren];
@@ -929,20 +955,23 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
     calculateVirtualScrollSelection(selection: Selection) {
         if (selection) {
-            const isBlockCardCursor = AngularEditor.isBlockCardLeftCursor(this.editor) || AngularEditor.isBlockCardRightCursor(this.editor);
             const indics = this.inViewportIndics;
+            if (isElementSelectionRange(selection)) {
+                // A whole element belongs to a viewport by root index, not by text offsets.
+                EDITOR_TO_VIRTUAL_SCROLL_SELECTION.set(this.editor, null);
+                return !indics.length || indics.includes(selection.anchor.path[0]) ? selection : null;
+            }
             if (indics.length > 0) {
+                const isBlockCardCursor =
+                    AngularEditor.isBlockCardLeftCursor(this.editor) || AngularEditor.isBlockCardRightCursor(this.editor);
                 const currentVisibleRange: Range = {
                     anchor: Editor.start(this.editor, [indics[0]]),
                     focus: Editor.end(this.editor, [indics[indics.length - 1]])
                 };
                 const [start, end] = Range.edges(selection);
-                let forwardSelection = { anchor: start, focus: end };
-                if (!isBlockCardCursor) {
-                    forwardSelection = { anchor: start, focus: end };
-                } else {
-                    forwardSelection = { anchor: { path: start.path, offset: 0 }, focus: { path: end.path, offset: 0 } };
-                }
+                const forwardSelection = isBlockCardCursor
+                    ? { anchor: { path: start.path, offset: 0 }, focus: { path: end.path, offset: 0 } }
+                    : { anchor: start, focus: end };
                 const intersectedSelection = Range.intersection(forwardSelection, currentVisibleRange);
                 if (intersectedSelection && isBlockCardCursor) {
                     return selection;
@@ -1523,7 +1552,11 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         const { selection } = editor;
         const { inputType: type } = event;
         const data = event.dataTransfer || event.data || undefined;
-        if (IS_ANDROID) {
+        if (type?.startsWith('insert') && this.preventInputOnSelectedElement(event)) {
+            return;
+        }
+        // Android's composition path inserts directly at the native range, which may be the hidden element caret.
+        if (IS_ANDROID && !isElementSelectionRange(selection)) {
             let targetRange: Range | null = null;
             let [nativeTargetRange] = event.getTargetRanges();
             if (nativeTargetRange) {
@@ -1580,10 +1613,17 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         if (
             AngularEditor.hasEditableTarget(editor, event.target) &&
             !isTargetInsideVoid(editor, activeElement) &&
-            !this.isDOMEventHandled(event, this.beforeInput)
+            !this.isEditEventHandled(event, this.beforeInput)
         ) {
             try {
                 event.preventDefault();
+
+                if (isElementSelectionRange(selection)) {
+                    if (!this.isComposing && !event.isComposing && ELEMENT_DELETE_INPUT_TYPES.has(type)) {
+                        editor.deleteSelectedElement();
+                    }
+                    return;
+                }
 
                 // COMPAT: If the selection is expanded, even if the command seems like
                 // a delete forward/backward command it should delete the selection.
@@ -1692,7 +1732,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
     private isStaleCompositionInput({ inputType }: { inputType: string }) {
         // Android keyboards can send insertCompositionText without compositionstart.
-        if (IS_ANDROID || this.isComposing) {
+        if (!this.composition?.startedOnElement && (IS_ANDROID || this.isComposing)) {
             return false;
         }
         return (
@@ -1791,11 +1831,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         ) {
             const node = AngularEditor.toSlateNode(this.editor, event.target);
             const path = AngularEditor.findPath(this.editor, node);
-            const start = Editor.start(this.editor, path);
-            const end = Editor.end(this.editor, path);
-
-            const startVoid = Editor.void(this.editor, { at: start });
-            const endVoid = Editor.void(this.editor, { at: end });
 
             if (event.detail === TRIPLE_CLICK && path.length >= 1) {
                 let blockPath = path;
@@ -1813,6 +1848,15 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 return;
             }
 
+            if (Element.isElement(node) && isElementSelectionTarget(event.target)) {
+                const selected = AngularEditor.selectElement(this.editor, path);
+                if (selected) return;
+            }
+
+            const start = Editor.start(this.editor, path);
+            const end = Editor.end(this.editor, path);
+            const startVoid = Editor.void(this.editor, { at: start });
+            const endVoid = Editor.void(this.editor, { at: end });
             if (
                 startVoid &&
                 endVoid &&
@@ -1842,7 +1886,10 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             // Track the DOM the IME can change, even if a remote edit clears the Slate selection.
             const path = this.editor.selection?.focus.path;
             const text = path && Node.getIf(this.editor, path);
-            this.composition = { element: SlateText.isText(text) ? NODE_TO_ELEMENT.get(text) : undefined };
+            this.composition = {
+                element: SlateText.isText(text) ? NODE_TO_ELEMENT.get(text) : undefined,
+                startedOnElement: isElementSelectionRange(this.editor.selection)
+            };
             this.isComposing = true;
         }
         this.render();
@@ -1854,6 +1901,17 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
     private onDOMCompositionEnd(event: CompositionEvent) {
         if (!AngularEditor.hasTarget(this.editor, event.target) || isTargetInsideVoid(this.editor, event.target)) {
+            return;
+        }
+        // A composition at the hidden caret has no text destination, even if the
+        // selection moved before compositionend. Never commit it into a new range.
+        if (this.composition?.startedOnElement || isElementSelectionRange(this.editor.selection)) {
+            this.isComposing = false;
+            this.syncCompositionDOM();
+            this.composition = null;
+            this.compositionEnd?.(event);
+            this.render();
+            this.toNativeSelection(false);
             return;
         }
         if (!this.isComposing && this.composition) {
@@ -1892,6 +1950,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMCopy(event: ClipboardEvent) {
+        // Form controls own their native selection independently of Slate's hidden caret.
+        if (isDOMElement(event.target) && event.target.closest('input, textarea, select')) return;
         const window = AngularEditor.getWindow(this.editor);
         const domSelection = window.getSelection();
         const isOutsideSlate = !hasStringTarget(domSelection) && isTargetInsideVoid(this.editor, event.target);
@@ -1919,12 +1979,13 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMCut(event: ClipboardEvent) {
-        if (!this.readonly && AngularEditor.hasEditableTarget(this.editor, event.target) && !this.isDOMEventHandled(event, this.cut)) {
+        if (!this.readonly && AngularEditor.hasEditableTarget(this.editor, event.target) && !this.isEditEventHandled(event, this.cut)) {
             event.preventDefault();
-            AngularEditor.setFragmentData(this.editor, event.clipboardData!, 'cut');
             const { selection } = this.editor;
-
-            if (selection) {
+            AngularEditor.setFragmentData(this.editor, event.clipboardData!, 'cut');
+            if (isElementSelectionRange(selection)) {
+                if (this.editor.selection === selection) this.editor.deleteSelectedElement();
+            } else if (this.editor.selection && !isElementSelectionRange(this.editor.selection)) {
                 AngularEditor.deleteCutData(this.editor);
             }
         }
@@ -1957,6 +2018,11 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 Transforms.select(this.editor, range);
             }
 
+            // A whole-element caret is not a draggable text fragment. Leave native and custom drag data intact.
+            if (isElementSelectionRange(this.editor.selection)) {
+                return;
+            }
+
             this.isDraggingInternally = true;
 
             AngularEditor.setFragmentData(this.editor, event.dataTransfer!, 'drag');
@@ -1977,7 +2043,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             Transforms.select(editor, range);
 
             if (this.isDraggingInternally) {
-                if (draggedRange) {
+                if (draggedRange && !isElementSelectionRange(draggedRange)) {
                     Transforms.delete(editor, {
                         at: draggedRange
                     });
@@ -2030,7 +2096,32 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         }
     }
 
+    private handleElementKeydown(event: KeyboardEvent): boolean {
+        if (Hotkeys.isDeleteBackward(event) || Hotkeys.isDeleteForward(event)) {
+            event.preventDefault();
+            this.editor.deleteSelectedElement();
+        } else if (event.key === 'Escape') {
+            event.preventDefault();
+            Transforms.deselect(this.editor);
+        } else if (Hotkeys.isMoveUp(event) || Hotkeys.isMoveDown(event)) {
+            event.preventDefault();
+            Transforms.move(this.editor, { reverse: event.key === 'ArrowUp' });
+        } else {
+            return false;
+        }
+        return true;
+    }
+
     private onDOMKeydown(event: KeyboardEvent) {
+        if (
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            (event.key?.length === 1 || event.key === 'Enter') &&
+            this.preventInputOnSelectedElement(event)
+        ) {
+            return;
+        }
         const editor = this.editor;
         const root = AngularEditor.findDocumentOrShadowRoot(this.editor);
         const { activeElement } = root;
@@ -2039,15 +2130,17 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             AngularEditor.hasEditableTarget(editor, event.target) &&
             !isTargetInsideVoid(editor, activeElement) && // stop fire keydown handle when focus void node
             !this.isComposing &&
-            !this.isDOMEventHandled(event, this.keydown)
+            !this.isEditEventHandled(event, this.keydown)
         ) {
             const nativeEvent = event;
             const { selection } = editor;
 
-            const element = editor.children[selection !== null ? selection.focus.path[0] : 0];
-            const isRTL = direction(Node.string(element)) === 'rtl';
-
             try {
+                if (isElementSelectionRange(selection) && this.handleElementKeydown(event)) return;
+
+                const element = editor.children[selection?.focus.path[0] ?? 0];
+                const isRTL = !!element && direction(Node.string(element)) === 'rtl';
+
                 // COMPAT: Since we prevent the default behavior on
                 // `beforeinput` events, the browser doesn't think there's ever
                 // any history stack to undo or redo, so we have to manage these
@@ -2309,14 +2402,28 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         }
     }
 
+    // Stop input before business plugins can start uploads, change selection or modify history.
+    private preventInputOnSelectedElement(event: Event): boolean {
+        if (
+            this.readonly ||
+            !isElementSelectionRange(this.editor.selection) ||
+            !AngularEditor.hasEditableTarget(this.editor, event.target)
+        ) {
+            return false;
+        }
+        event.preventDefault();
+        return true;
+    }
+
     private onDOMPaste(event: ClipboardEvent) {
+        if (this.preventInputOnSelectedElement(event)) return;
         // COMPAT: Certain browsers don't support the `beforeinput` event, so we
         // fall back to React's `onPaste` here instead.
         // COMPAT: Firefox, Chrome and Safari are not emitting `beforeinput` events
         // when "paste without formatting" option is used.
         // This unfortunately needs to be handled with paste events instead.
         if (
-            !this.isDOMEventHandled(event, this.paste) &&
+            !this.isEditEventHandled(event, this.paste) &&
             (!HAS_BEFORE_INPUT_SUPPORT || isPlainTextOnlyPaste(event) || forceOnDOMPaste) &&
             !this.readonly &&
             AngularEditor.hasEditableTarget(this.editor, event.target)
@@ -2333,7 +2440,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         if (
             !HAS_BEFORE_INPUT_SUPPORT &&
             !this.readonly &&
-            !this.isDOMEventHandled(event.nativeEvent, this.beforeInput) &&
+            !this.preventInputOnSelectedElement(event.nativeEvent) &&
+            !this.isEditEventHandled(event.nativeEvent, this.beforeInput) &&
             AngularEditor.hasEditableTarget(this.editor, event.nativeEvent.target)
         ) {
             event.nativeEvent.preventDefault();
@@ -2353,6 +2461,21 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 });
             }
         }
+    }
+
+    private isEditEventHandled<T extends Event>(event: T, handler?: (event: T) => void): boolean {
+        if (!handler) return false;
+        const before = this.editor.selection;
+        if (this.isDOMEventHandled(event, handler)) return true;
+
+        // A host can change the selection without cancelling the event. Never
+        // redirect a pending edit to or from a whole element in that case.
+        const after = this.editor.selection;
+        if (before !== after && (isElementSelectionRange(before) || isElementSelectionRange(after))) {
+            event.preventDefault();
+            return true;
+        }
+        return false;
     }
 
     private isDOMEventHandled(event: Event, handler?: (event: any) => void) {
