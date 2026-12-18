@@ -20,7 +20,7 @@ import {
     VIRTUAL_TOP_HEIGHT_CLASS_NAME
 } from '../../utils/virtual-scroll';
 import { hasBeforeDomMove } from '../view-interface';
-import { FAKE_SELECTED_ELEMENT_OFFSET } from '../../utils/element-selection';
+import { isElementSelection } from '../../utils/element-point';
 
 export const PRE_RENDERING_ELEMENT_ON_TOP_CLASS = 'pre-rendering-element-on-top';
 
@@ -376,22 +376,26 @@ export function getCommonContext(
     parentPath: Path,
     viewContext: SlateViewContext,
     childrenContext: SlateChildrenContext
-): { selection: Range | null; decorations: Range[] } {
+): { selection: Range | null; childrenSelection?: Range | null; decorations: Range[] } {
     const p = parentPath.concat(index);
     try {
         const ds = childrenContext.decorate([item, p]);
         // [list-render] performance optimization: reduce the number of calls to the `Editor.range(viewContext.editor, p)` method
         if (childrenContext.selection || childrenContext.decorations.length > 0) {
             const range = Editor.range(viewContext.editor, p);
-            let sel = childrenContext.selection && Range.intersection(range, childrenContext.selection);
-            if (
-                !sel &&
-                childrenContext.selection &&
-                Range.isCollapsed(childrenContext.selection) &&
-                childrenContext.selection.anchor.offset === FAKE_SELECTED_ELEMENT_OFFSET &&
-                Path.equals(childrenContext.selection.anchor.path, p)
-            ) {
-                sel = childrenContext.selection;
+            const { selection } = childrenContext;
+            let sel: Range | null = null;
+            let childrenSelection: Range | null | undefined;
+            if (selection && isElementSelection(selection)) {
+                const target = selection.anchor.path;
+                if (Path.equals(p, target)) {
+                    sel = selection;
+                    childrenSelection = null;
+                } else if (Path.isAncestor(p, target)) {
+                    childrenSelection = selection;
+                }
+            } else if (selection) {
+                sel = Range.intersection(range, selection);
             }
             for (const dec of childrenContext.decorations) {
                 const d = Range.intersection(dec, range);
@@ -399,7 +403,7 @@ export function getCommonContext(
                     ds.push(d);
                 }
             }
-            return { selection: sel, decorations: ds };
+            return { selection: sel, childrenSelection, decorations: ds };
         } else {
             return { selection: null, decorations: ds };
         }
@@ -461,6 +465,7 @@ export function memoizedContext(
 export function memoizedElementContext(viewContext: SlateViewContext, prev: SlateElementContext, next: SlateElementContext) {
     return (
         prev.element === next.element &&
+        prev.childrenSelection === next.childrenSelection &&
         (!viewContext.isStrictDecorate || prev.decorate === next.decorate) &&
         prev.readonly === next.readonly &&
         isDecoratorRangeListEqual(prev.decorations, next.decorations) &&

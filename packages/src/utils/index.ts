@@ -11,4 +11,3 @@ export * from './dom';
 export * from './virtual-scroll';
 export * from './number';
 export * from './visible-selection';
-export * from './element-selection';

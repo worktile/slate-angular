@@ -1,8 +1,6 @@
 import { DOMNode } from 'slate-dom';
 import { getZeroTextNode } from './dom';
 
-export const FAKE_SELECTED_ELEMENT_OFFSET = -3;
-
 export const SLATE_ELEMENT_SELECT_ATTR = 'data-slate-node-select';
 
 export function isElementSelectNode(node: DOMNode | null): boolean {

@@ -116,7 +116,7 @@ export abstract class BaseElementFlavour<T extends Element = Element, K extends 
     getChildrenContext(): SlateChildrenContext {
         return {
             parent: this._context.element,
-            selection: this._context.selection,
+            selection: this._context.childrenSelection === undefined ? this._context.selection : this._context.childrenSelection,
             decorations: this._context.decorations,
             decorate: this._context.decorate,
             readonly: this._context.readonly

@@ -68,6 +68,7 @@ import {
 } from '../../utils';
 import { HAS_BEFORE_INPUT_SUPPORT, IS_ANDROID, IS_CHROME, IS_FIREFOX, IS_SAFARI } from '../../utils/environment';
 import Hotkeys from '../../utils/hotkeys';
+import { isElementSelection } from '../../utils/element-point';
 import { restoreDom } from '../../utils/restore-dom';
 import {
     calcBusinessTop,
@@ -932,10 +933,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
     calculateVirtualScrollSelection(selection: Selection) {
         if (selection) {
-            const isBlockCardCursor =
-                AngularEditor.isBlockCardLeftCursor(this.editor) ||
-                AngularEditor.isBlockCardRightCursor(this.editor) ||
-                AngularEditor.isElementSelected(this.editor);
+            const isBlockCardCursor = AngularEditor.isBlockCardLeftCursor(this.editor) || AngularEditor.isBlockCardRightCursor(this.editor);
+            const isFakeBlockPoint = isBlockCardCursor || isElementSelection(selection);
             const indics = this.inViewportIndics;
             if (indics.length > 0) {
                 const currentVisibleRange: Range = {
@@ -943,14 +942,11 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                     focus: Editor.end(this.editor, [indics[indics.length - 1]])
                 };
                 const [start, end] = Range.edges(selection);
-                let forwardSelection = { anchor: start, focus: end };
-                if (!isBlockCardCursor) {
-                    forwardSelection = { anchor: start, focus: end };
-                } else {
-                    forwardSelection = { anchor: { path: start.path, offset: 0 }, focus: { path: end.path, offset: 0 } };
-                }
+                const forwardSelection = isFakeBlockPoint
+                    ? { anchor: { path: start.path, offset: 0 }, focus: { path: end.path, offset: 0 } }
+                    : { anchor: start, focus: end };
                 const intersectedSelection = Range.intersection(forwardSelection, currentVisibleRange);
-                if (intersectedSelection && isBlockCardCursor) {
+                if (intersectedSelection && isFakeBlockPoint) {
                     return selection;
                 }
                 EDITOR_TO_VIRTUAL_SCROLL_SELECTION.set(this.editor, intersectedSelection);
@@ -1529,7 +1525,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         const { selection } = editor;
         const { inputType: type } = event;
         const data = event.dataTransfer || event.data || undefined;
-        if (IS_ANDROID) {
+        // Android's composition path inserts directly at the native range, which may be the hidden element caret.
+        if (IS_ANDROID && !isElementSelection(selection)) {
             let targetRange: Range | null = null;
             let [nativeTargetRange] = event.getTargetRanges();
             if (nativeTargetRange) {
@@ -1591,9 +1588,14 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             try {
                 event.preventDefault();
 
+                // IMEs can delete provisional composition text before committing it. Never remove the block for this.
+                if (isElementSelection(selection) && (type === 'deleteByComposition' || type === 'deleteCompositionText')) {
+                    return;
+                }
+
                 // COMPAT: If the selection is expanded, even if the command seems like
                 // a delete forward/backward command it should delete the selection.
-                if (selection && Range.isExpanded(selection) && type.startsWith('delete')) {
+                if (selection && (isElementSelection(selection) || Range.isExpanded(selection)) && type.startsWith('delete')) {
                     const direction = type.endsWith('Backward') ? 'backward' : 'forward';
                     Editor.deleteFragment(editor, { direction });
                     return;
@@ -1824,6 +1826,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 Element.isElement(node) &&
                 !Editor.isVoid(this.editor, node) &&
                 this.editor.isSelectableElement(node) &&
+                !AngularEditor.hasEditableTarget(this.editor, event.target) &&
                 !targetEl?.closest('input, textarea, select, [card-target="card-left"], [card-target="card-right"]')
             ) {
                 AngularEditor.selectElement(this.editor, path);
@@ -2093,6 +2096,12 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 // properly. In Chrome, the selection isn't properly extended.
                 // And in Firefox, the selection isn't properly collapsed.
                 // (2017/10/17)
+                if (isElementSelection(selection) && (nativeEvent.key === 'ArrowUp' || nativeEvent.key === 'ArrowDown')) {
+                    event.preventDefault();
+                    Transforms.move(editor, { reverse: nativeEvent.key === 'ArrowUp' });
+                    return;
+                }
+
                 if (Hotkeys.isMoveLineBackward(nativeEvent)) {
                     event.preventDefault();
                     Transforms.move(editor, { unit: 'line', reverse: true });
@@ -2193,7 +2202,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                     return;
                 }
 
-                if (selection && AngularEditor.isElementSelected(editor)) {
+                if (isElementSelection(selection)) {
                     if (Hotkeys.isDeleteBackward(nativeEvent)) {
                         event.preventDefault();
                         Editor.deleteBackward(editor, { unit: 'block' });

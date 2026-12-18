@@ -6,7 +6,9 @@ import { AngularEditor } from '../plugins/angular-editor';
 import { withAngular } from '../plugins/with-angular';
 import { configureBasicEditableTestingModule } from '../testing';
 import { BaseElementComponent } from '../view/base';
-import { FAKE_SELECTED_ELEMENT_OFFSET, SLATE_ELEMENT_SELECT_ATTR } from './element-selection';
+import { getClipboardFromHTMLText } from './clipboard/clipboard';
+import { ELEMENT_TO_COMPONENT } from './weak-maps';
+import { SLATE_ELEMENT_SELECT_ATTR } from './element-selection';
 
 @Component({
     selector: 'div[testCompositeBlock]',
@@ -104,8 +106,8 @@ describe('Element Selection (Node Selection)', () => {
 
         expect(AngularEditor.isElementSelected(component.editor)).toBeTrue();
         expect(component.editor.selection).toEqual({
-            anchor: { path: [1], offset: FAKE_SELECTED_ELEMENT_OFFSET },
-            focus: { path: [1], offset: FAKE_SELECTED_ELEMENT_OFFSET }
+            anchor: { path: [1], offset: -3 },
+            focus: { path: [1], offset: -3 }
         });
         expect(TestCompositeBlockComponent.latestInstance?.isCollapsedAndNonReadonly).toBeTrue();
         expect(document.activeElement).toBe(editableEl);
@@ -125,29 +127,111 @@ describe('Element Selection (Node Selection)', () => {
         expect(component.editor.selection?.anchor.path).toEqual([2]);
     }));
 
-    it('should delete the selected element on Backspace / Delete and deselect on Escape', fakeAsync(() => {
-        const rootEl = fixture.debugElement.nativeElement as HTMLElement;
-        const tabBtn = rootEl.querySelector('.composite-tab') as HTMLElement;
-        const editableEl = component.editable.elementRef.nativeElement as HTMLElement;
-
-        tabBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    function selectComposite() {
+        fixture.nativeElement.querySelector('.composite-tab').click();
         flush();
+    }
 
-        editableEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    function pressKey(key: string) {
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+        component.editable.elementRef.nativeElement.dispatchEvent(event);
         flush();
+        expect(event.defaultPrevented).toBeTrue();
+    }
+
+    it('should leave element selection on Escape or move to the previous paragraph on ArrowLeft', fakeAsync(() => {
+        selectComposite();
+        pressKey('Escape');
         expect(component.editor.selection).toBeNull();
         expect(component.editor.children.length).toBe(2);
 
-        tabBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-        flush();
+        selectComposite();
+        pressKey('ArrowLeft');
+        expect(component.editor.selection?.anchor).toEqual({ path: [0, 0], offset: 'Before composite block'.length });
+    }));
 
-        editableEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }));
-        flush();
-        fixture.detectChanges();
+    for (const key of ['Backspace', 'Delete']) {
+        it(`should remove exactly the selected element on ${key}`, fakeAsync(() => {
+            selectComposite();
+            pressKey(key);
+            expect(AngularEditor.isElementSelected(component.editor)).toBeFalse();
+            expect(component.editor.children.length).toBe(1);
+            expect((component.editor.children[0] as any).type).toBe('paragraph');
+        }));
+    }
 
-        expect(AngularEditor.isElementSelected(component.editor)).toBeFalse();
-        expect(component.editor.children.length).toBe(1);
-        expect((component.editor.children[0] as any).type).toBe('paragraph');
+    it('should reject non-selectable, missing and text paths and recheck the target before deletion', fakeAsync(() => {
+        const editor = component.editor;
+        for (const path of [[0], [5], [0, 0]]) {
+            AngularEditor.selectElement(editor, path);
+            expect(editor.selection).toBeNull();
+        }
+        selectComposite();
+        editor.isSelectableElement = () => false;
+        editor.deleteBackward('character');
+        flush();
+        expect(editor.selection).toBeNull();
+        expect(editor.children.length).toBe(2);
+    }));
+
+    it('should only expose the selection to the nested composite, not its wrapper or children', fakeAsync(() => {
+        const editor = component.editor;
+        Transforms.wrapNodes(editor, { type: 'outer', children: [] } as any, { at: [1] });
+        flush();
+        selectComposite();
+        const composite = TestCompositeBlockComponent.latestInstance!;
+        expect(AngularEditor.getSelectedElement(editor)?.[1]).toEqual([1, 0]);
+        expect(composite.isCollapsedAndNonReadonly).toBeTrue();
+        const wrapper = ELEMENT_TO_COMPONENT.get(editor.children[1]) as BaseElementComponent;
+        const paragraph = ELEMENT_TO_COMPONENT.get(composite.children[0]) as BaseElementComponent;
+        expect(wrapper.selection).toBeNull();
+        expect(composite.childrenContext.selection).toBeNull();
+        expect(paragraph.selection).toBeNull();
+    }));
+
+    it('should keep the block intact during typing, line breaks and paste, then resume normal input', fakeAsync(() => {
+        const editor = component.editor;
+        const original = editor.children;
+        const onError = spyOn(editor, 'onError');
+        selectComposite();
+        const event = new InputEvent('beforeinput', { inputType: 'insertText', data: 'x', bubbles: true, cancelable: true });
+        component.editable.elementRef.nativeElement.dispatchEvent(event);
+        expect(event.defaultPrevented).toBeTrue();
+        component.editable.elementRef.nativeElement.dispatchEvent(
+            new InputEvent('beforeinput', { inputType: 'deleteByComposition', bubbles: true, cancelable: true })
+        );
+        expect(editor.getMarks()).toBeNull();
+        editor.insertBreak();
+        editor.insertFragment([{ text: 'paste' }]);
+        const data = new DataTransfer();
+        data.setData('text/plain', 'first\nsecond');
+        editor.insertData(data);
+        flush();
+        expect(onError).not.toHaveBeenCalled();
+        expect(editor.children).toBe(original);
+        expect(AngularEditor.isElementSelected(editor)).toBeTrue();
+
+        Transforms.select(editor, { path: [0, 0], offset: 0 });
+        editor.insertText('x');
+        flush();
+        expect((editor.children[0] as any).children[0].text).toBe('xBefore composite block');
+    }));
+
+    it('should copy and cut the complete composite without its header controls', fakeAsync(() => {
+        const editor = component.editor;
+        const composite = editor.children[1];
+        selectComposite();
+        expect(editor.getFragment()).toEqual([composite]);
+        for (const type of ['copy', 'cut']) {
+            const data = new DataTransfer();
+            const event = new ClipboardEvent(type, { clipboardData: data, bubbles: true, cancelable: true });
+            component.editable.elementRef.nativeElement.dispatchEvent(event);
+            flush();
+            expect(event.defaultPrevented).toBeTrue();
+            expect(data.getData('text/plain')).toBe('Inside composite body');
+            expect(getClipboardFromHTMLText(data.getData('text/html'))?.elements).toEqual([composite as Element]);
+            expect(editor.children.length).toBe(type === 'copy' ? 2 : 1);
+        }
     }));
 
     it('should clear element selection when switching to readonly and not resurrect on editable restore', fakeAsync(() => {
@@ -180,5 +264,17 @@ describe('Element Selection (Node Selection)', () => {
         expect(AngularEditor.isElementSelected(component.editor)).toBeFalse();
         expect(Range.isCollapsed(component.editor.selection!)).toBeTrue();
         expect(component.editor.selection!.anchor.path).toEqual([0, 0]);
+    }));
+
+    it('should not intercept clicks on editable regions inside the composite element', fakeAsync(() => {
+        Transforms.select(component.editor, { path: [1, 0, 0], offset: 0 });
+        flush();
+
+        const editableBody = (fixture.debugElement.nativeElement as HTMLElement).querySelector('.composite-body') as HTMLElement;
+        editableBody.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        flush();
+
+        expect(AngularEditor.isElementSelected(component.editor)).toBeFalse();
+        expect(component.editor.selection!.anchor.path).toEqual([1, 0, 0]);
     }));
 });

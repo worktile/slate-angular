@@ -1,10 +1,6 @@
-import {
-    FAKE_LEFT_BLOCK_CARD_OFFSET,
-    FAKE_RIGHT_BLOCK_CARD_OFFSET,
-    getCardTargetAttribute,
-    isCardLeftByTargetAttr
-} from '../utils/block-card';
-import { FAKE_SELECTED_ELEMENT_OFFSET, getOrCreateElementSelectNode, isElementSelectNode } from '../utils/element-selection';
+import { getCardTargetAttribute, isCardLeftByTargetAttr } from '../utils/block-card';
+import { createElementPoint, ElementPointOffset, getSelectedElement, isSelectedElementPoint } from '../utils/element-point';
+import { getOrCreateElementSelectNode, isElementSelectNode } from '../utils/element-selection';
 import { BasePoint, BaseRange, Editor, Node, Point, Range, Element, NodeEntry, point } from 'slate';
 import {
     DOMEditor,
@@ -53,8 +49,8 @@ const toDOMPointForBlockCard = (editor: AngularEditor, point: Point): DOMPoint |
     const [node] = Editor.node(editor, point.path);
     const [parentNode] = Editor.parent(editor, point.path);
     if (editor.isBlockCard(parentNode) || editor.isBlockCard(node)) {
-        if (point.offset < 0) {
-            if (point.offset === FAKE_LEFT_BLOCK_CARD_OFFSET) {
+        if (point.offset === ElementPointOffset.Before || point.offset === ElementPointOffset.After) {
+            if (point.offset === ElementPointOffset.Before) {
                 const cursorNode = CustomDOMEditor.getCardCursorNode(editor, node, { direction: 'left' });
                 return [cursorNode!, 1];
             } else {
@@ -76,7 +72,7 @@ const toDOMPointForBlockCard = (editor: AngularEditor, point: Point): DOMPoint |
 };
 
 const customToDOMPoint = (editor: AngularEditor, point: Point): DOMPoint => {
-    if (point.offset === FAKE_SELECTED_ELEMENT_OFFSET) {
+    if (isSelectedElementPoint(point)) {
         const editorEl = EDITOR_TO_ELEMENT.get(editor);
         if (editorEl) {
             return [getOrCreateElementSelectNode(editorEl), 1];
@@ -146,11 +142,10 @@ const toSlatePointForBlockCard = (editor: AngularEditor, domPoint: DOMPoint, nea
         const blockCardEntry = CustomDOMEditor.toSlateCardEntry(editor, domNode) || CustomDOMEditor.toSlateCardEntry(editor, nearestNode);
         const [, blockPath] = blockCardEntry;
         if (domSelection!.isCollapsed) {
-            if (isCardLeftByTargetAttr(cardTargetAttr)) {
-                return { path: blockPath, offset: -1 };
-            } else {
-                return { path: blockPath, offset: -2 };
-            }
+            return createElementPoint(
+                blockPath,
+                isCardLeftByTargetAttr(cardTargetAttr) ? ElementPointOffset.Before : ElementPointOffset.After
+            );
         }
         if (isCardLeftByTargetAttr(cardTargetAttr)) {
             return Editor.start(editor, blockPath);
@@ -404,21 +399,16 @@ export const CustomDOMEditor = {
     },
     isBlockCardLeftCursor(editor: Editor) {
         return (
-            editor.selection?.anchor?.offset === FAKE_LEFT_BLOCK_CARD_OFFSET &&
-            editor.selection?.focus?.offset === FAKE_LEFT_BLOCK_CARD_OFFSET
+            editor.selection?.anchor?.offset === ElementPointOffset.Before && editor.selection?.focus?.offset === ElementPointOffset.Before
         );
     },
     isBlockCardRightCursor(editor: Editor) {
         return (
-            editor.selection?.anchor?.offset === FAKE_RIGHT_BLOCK_CARD_OFFSET &&
-            editor.selection?.focus?.offset === FAKE_RIGHT_BLOCK_CARD_OFFSET
+            editor.selection?.anchor?.offset === ElementPointOffset.After && editor.selection?.focus?.offset === ElementPointOffset.After
         );
     },
-    isElementSelected(editor: Editor) {
-        return (
-            editor.selection?.anchor?.offset === FAKE_SELECTED_ELEMENT_OFFSET &&
-            editor.selection?.focus?.offset === FAKE_SELECTED_ELEMENT_OFFSET
-        );
+    isElementSelected(editor: AngularEditor) {
+        return !!getSelectedElement(editor);
     },
     getCardCursorNode(
         editor: AngularEditor,
