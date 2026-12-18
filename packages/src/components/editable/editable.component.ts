@@ -294,6 +294,9 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             IS_READ_ONLY.set(this.editor, this.readonly);
             if (this.readonly) {
                 this.interruptComposition();
+                if (AngularEditor.isElementSelected(this.editor)) {
+                    Transforms.deselect(this.editor);
+                }
             }
             this.render();
             this.toSlateSelection();
@@ -929,7 +932,10 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
     calculateVirtualScrollSelection(selection: Selection) {
         if (selection) {
-            const isBlockCardCursor = AngularEditor.isBlockCardLeftCursor(this.editor) || AngularEditor.isBlockCardRightCursor(this.editor);
+            const isBlockCardCursor =
+                AngularEditor.isBlockCardLeftCursor(this.editor) ||
+                AngularEditor.isBlockCardRightCursor(this.editor) ||
+                AngularEditor.isElementSelected(this.editor);
             const indics = this.inViewportIndics;
             if (indics.length > 0) {
                 const currentVisibleRange: Range = {
@@ -1813,6 +1819,17 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 return;
             }
 
+            const targetEl = isDOMElement(event.target) ? event.target : event.target.parentElement;
+            if (
+                Element.isElement(node) &&
+                !Editor.isVoid(this.editor, node) &&
+                this.editor.isSelectableElement(node) &&
+                !targetEl?.closest('input, textarea, select, [card-target="card-left"], [card-target="card-right"]')
+            ) {
+                AngularEditor.selectElement(this.editor, path);
+                return;
+            }
+
             if (
                 startVoid &&
                 endVoid &&
@@ -2174,6 +2191,24 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                     this.editor.selectAll();
                     event.preventDefault();
                     return;
+                }
+
+                if (selection && AngularEditor.isElementSelected(editor)) {
+                    if (Hotkeys.isDeleteBackward(nativeEvent)) {
+                        event.preventDefault();
+                        Editor.deleteBackward(editor, { unit: 'block' });
+                        return;
+                    }
+                    if (Hotkeys.isDeleteForward(nativeEvent)) {
+                        event.preventDefault();
+                        Editor.deleteForward(editor, { unit: 'block' });
+                        return;
+                    }
+                    if (nativeEvent.key === 'Escape') {
+                        event.preventDefault();
+                        Transforms.deselect(editor);
+                        return;
+                    }
                 }
 
                 // COMPAT: Certain browsers don't support the `beforeinput` event, so we

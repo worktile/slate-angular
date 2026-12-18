@@ -20,6 +20,7 @@ import {
     VIRTUAL_TOP_HEIGHT_CLASS_NAME
 } from '../../utils/virtual-scroll';
 import { hasBeforeDomMove } from '../view-interface';
+import { FAKE_SELECTED_ELEMENT_OFFSET } from '../../utils/element-selection';
 
 export const PRE_RENDERING_ELEMENT_ON_TOP_CLASS = 'pre-rendering-element-on-top';
 
@@ -382,7 +383,16 @@ export function getCommonContext(
         // [list-render] performance optimization: reduce the number of calls to the `Editor.range(viewContext.editor, p)` method
         if (childrenContext.selection || childrenContext.decorations.length > 0) {
             const range = Editor.range(viewContext.editor, p);
-            const sel = childrenContext.selection && Range.intersection(range, childrenContext.selection);
+            let sel = childrenContext.selection && Range.intersection(range, childrenContext.selection);
+            if (
+                !sel &&
+                childrenContext.selection &&
+                Range.isCollapsed(childrenContext.selection) &&
+                childrenContext.selection.anchor.offset === FAKE_SELECTED_ELEMENT_OFFSET &&
+                Path.equals(childrenContext.selection.anchor.path, p)
+            ) {
+                sel = childrenContext.selection;
+            }
             for (const dec of childrenContext.decorations) {
                 const d = Range.intersection(dec, range);
                 if (d) {

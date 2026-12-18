@@ -2,6 +2,7 @@ import { Editor, Node, Path, Transforms, Element } from 'slate';
 import { Injector } from '@angular/core';
 import { SlateError } from '../types/error';
 import { FAKE_LEFT_BLOCK_CARD_OFFSET, FAKE_RIGHT_BLOCK_CARD_OFFSET } from '../utils/block-card';
+import { FAKE_SELECTED_ELEMENT_OFFSET } from '../utils/element-selection';
 import { CustomDOMEditor } from './with-dom';
 import { DOMEditor, EDITOR_TO_ELEMENT, IS_FOCUSED } from 'slate-dom';
 import { ClipboardData } from '../types/clipboard';
@@ -19,6 +20,7 @@ export interface AngularEditor extends CustomDOMEditor {
     onClick: (event: MouseEvent) => void;
     injector: Injector;
     isBlockCard: (node: Node) => boolean;
+    isSelectableElement: (element: Element) => boolean;
     isExpanded: (node: Element) => boolean;
     isFloating: (node: Element) => boolean;
     getRoughHeight: (node: Element, defaultHeight?: number) => number;
@@ -98,6 +100,21 @@ export const AngularEditor = {
             offset: options.direction === 'left' ? FAKE_LEFT_BLOCK_CARD_OFFSET : FAKE_RIGHT_BLOCK_CARD_OFFSET
         };
         Transforms.select(editor, { anchor: cursor, focus: cursor });
+    },
+    /**
+     * Select a whole Slate Element (node selection) without placing a caret inside its children.
+     */
+    selectElement(editor: AngularEditor, path: Path) {
+        const point = { path, offset: FAKE_SELECTED_ELEMENT_OFFSET };
+        Transforms.select(editor, { anchor: point, focus: point });
+        const el = EDITOR_TO_ELEMENT.get(editor);
+        if (el) {
+            const root = DOMEditor.findDocumentOrShadowRoot(editor);
+            if (root.activeElement !== el) {
+                el.focus({ preventScroll: true });
+            }
+        }
+        AngularEditor.focus(editor);
     },
     focus: (editor: AngularEditor, options = { retries: 5 }) => {
         // Return if already focused

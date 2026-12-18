@@ -18,9 +18,25 @@ import { getPlainText, isDOMText } from '../utils/dom';
 
 export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x-slate-fragment') => {
     let e = editor as T & AngularEditor;
-    let { apply } = e;
+    let { apply, deleteBackward, deleteForward } = e;
 
     e = withDOM(e, clipboardFormatKey);
+
+    e.deleteBackward = unit => {
+        if (AngularEditor.isElementSelected(e) && e.selection) {
+            Transforms.removeNodes(e, { at: e.selection.anchor.path });
+            return;
+        }
+        deleteBackward(unit);
+    };
+
+    e.deleteForward = unit => {
+        if (AngularEditor.isElementSelected(e) && e.selection) {
+            Transforms.removeNodes(e, { at: e.selection.anchor.path });
+            return;
+        }
+        deleteForward(unit);
+    };
 
     e.setFragmentData = (dataTransfer?: Pick<DataTransfer, 'getData' | 'setData'>, originEvent?: OriginEvent) => {
         const { selection } = e;
@@ -275,6 +291,8 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
     };
 
     e.isFloating = element => false;
+
+    e.isSelectableElement = () => false;
 
     return e;
 };

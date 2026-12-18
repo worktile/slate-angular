@@ -4,6 +4,7 @@ import {
     getCardTargetAttribute,
     isCardLeftByTargetAttr
 } from '../utils/block-card';
+import { FAKE_SELECTED_ELEMENT_OFFSET, getOrCreateElementSelectNode, isElementSelectNode } from '../utils/element-selection';
 import { BasePoint, BaseRange, Editor, Node, Point, Range, Element, NodeEntry, point } from 'slate';
 import {
     DOMEditor,
@@ -75,6 +76,13 @@ const toDOMPointForBlockCard = (editor: AngularEditor, point: Point): DOMPoint |
 };
 
 const customToDOMPoint = (editor: AngularEditor, point: Point): DOMPoint => {
+    if (point.offset === FAKE_SELECTED_ELEMENT_OFFSET) {
+        const editorEl = EDITOR_TO_ELEMENT.get(editor);
+        if (editorEl) {
+            return [getOrCreateElementSelectNode(editorEl), 1];
+        }
+    }
+
     const [node] = Editor.node(editor, point.path);
     const el = customToDOMNode(editor, node);
     let domPoint: DOMPoint | undefined;
@@ -166,6 +174,12 @@ const customToSlatePoint = <T extends boolean>(
     let parentNode = nearestNode.parentNode as DOMElement;
     let textNode: DOMElement | null = null;
     let offset = 0;
+
+    if (isElementSelectNode(domPoint[0]) || isElementSelectNode(nearestNode)) {
+        if (CustomDOMEditor.isElementSelected(editor) && editor.selection) {
+            return editor.selection.anchor;
+        }
+    }
 
     const slatePointForBlockCard = toSlatePointForBlockCard(editor, domPoint, nearestNode);
     if (slatePointForBlockCard) {
@@ -400,6 +414,12 @@ export const CustomDOMEditor = {
             editor.selection?.focus?.offset === FAKE_RIGHT_BLOCK_CARD_OFFSET
         );
     },
+    isElementSelected(editor: Editor) {
+        return (
+            editor.selection?.anchor?.offset === FAKE_SELECTED_ELEMENT_OFFSET &&
+            editor.selection?.focus?.offset === FAKE_SELECTED_ELEMENT_OFFSET
+        );
+    },
     getCardCursorNode(
         editor: AngularEditor,
         blockCardNode: Node,
@@ -409,15 +429,10 @@ export const CustomDOMEditor = {
     ) {
         const blockCardElement = DOMEditor.toDOMNode(editor, blockCardNode);
         const cardCenter = blockCardElement.parentElement!;
-        return options.direction === 'left'
-            ? cardCenter.previousElementSibling!.firstChild
-            : cardCenter.nextElementSibling!.firstChild;
+        return options.direction === 'left' ? cardCenter.previousElementSibling!.firstChild : cardCenter.nextElementSibling!.firstChild;
     },
     toSlateCardEntry(editor: AngularEditor, node: DOMNode): NodeEntry {
-        const element = node.parentElement!
-            .closest('.slate-block-card')
-            ?.querySelector('[card-target="card-center"]')!
-            .firstElementChild!;
+        const element = node.parentElement!.closest('.slate-block-card')?.querySelector('[card-target="card-center"]')!.firstElementChild!;
         const slateNode = DOMEditor.toSlateNode(editor, element);
         const path = DOMEditor.findPath(editor, slateNode);
         return [slateNode, path];
