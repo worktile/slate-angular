@@ -1,7 +1,7 @@
 import { Editor, Element, Node, Path, Point, Range, Transforms } from 'slate';
 import type { AngularEditor } from './angular-editor';
-import { buildHTMLText, getClipboardData, setClipboardData } from '../utils/clipboard/clipboard';
-import { getPlainTextFromFragment } from '../utils/visible-selection';
+import { getClipboardData } from '../utils/clipboard/clipboard';
+import { setElementClipboardData } from '../utils/clipboard/element';
 import {
     getElementSelectionPath,
     getSelectableElement,
@@ -181,20 +181,8 @@ function withElementClipboard(editor: AngularEditor) {
     editor.setFragmentData = (dataTransfer, origin) => {
         if (!isElementSelectionRange(editor.selection)) return setFragmentData(dataTransfer, origin);
         const entry = getSelectedElement(editor);
-        if (!entry) return;
-
-        // The native range is a hidden caret. Serialize the model without editor controls.
-        const elements = [entry[0]];
-        const text = getPlainTextFromFragment(editor, elements);
-        const wrapper = document.createElement('div');
-        const content = wrapper.appendChild(document.createElement('div'));
-        content.style.whiteSpace = 'pre-wrap';
-        content.textContent = text;
-        if (dataTransfer) {
-            dataTransfer.setData('text/html', buildHTMLText(wrapper, content, elements));
-            dataTransfer.setData('text/plain', text);
-        } else {
-            setClipboardData({ text, elements }, wrapper, content);
+        if (entry) {
+            setElementClipboardData(editor, entry[0], dataTransfer);
         }
     };
 

@@ -610,6 +610,18 @@ describe('Element Selection (Node Selection)', () => {
         expect(AngularEditor.isElementSelected(editor)).toBeTrue();
     }));
 
+    it('should fall back to the system clipboard when copy has no DataTransfer', fakeAsync(() => {
+        const clipboard = jasmine.createSpyObj<Clipboard>('clipboard', ['writeText']);
+        clipboard.writeText.and.resolveTo();
+        spyOnProperty(navigator, 'clipboard', 'get').and.returnValue(clipboard);
+        selectComposite();
+        component.editable.elementRef.nativeElement.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true }));
+        flush();
+        expect(clipboard.writeText).toHaveBeenCalledTimes(1);
+        const html = clipboard.writeText.calls.mostRecent().args[0];
+        expect(getClipboardFromHTMLText(html)?.elements).toEqual([component.editor.children[1] as Element]);
+    }));
+
     it('should copy and cut the complete composite without its header controls', fakeAsync(() => {
         const editor = component.editor;
         const composite = editor.children[1];
