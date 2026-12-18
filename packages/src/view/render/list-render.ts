@@ -20,7 +20,7 @@ import {
     VIRTUAL_TOP_HEIGHT_CLASS_NAME
 } from '../../utils/virtual-scroll';
 import { hasBeforeDomMove } from '../view-interface';
-import { isElementSelectionRange } from '../../utils/element-point';
+import { getElementSelectionPath } from '../../utils/element-point';
 
 export const PRE_RENDERING_ELEMENT_ON_TOP_CLASS = 'pre-rendering-element-on-top';
 
@@ -385,31 +385,28 @@ export function getCommonContext(
 ): { selection: Range | null; childrenSelection: Range | null; decorations: Range[] } {
     const p = parentPath.concat(index);
     try {
-        const ds = childrenContext.decorate([item, p]);
-        // [list-render] performance optimization: reduce the number of calls to the `Editor.range(viewContext.editor, p)` method
-        if (childrenContext.selection || childrenContext.decorations.length > 0) {
-            const range = Editor.range(viewContext.editor, p);
-            const { selection } = childrenContext;
-            let sel: Range | null;
-            let childrenSelection: Range | null;
-            if (selection && isElementSelectionRange(selection)) {
-                const target = selection.anchor.path;
-                sel = Path.equals(p, target) ? selection : null;
-                childrenSelection = Path.isAncestor(p, target) ? selection : null;
-            } else {
-                sel = selection && Range.intersection(range, selection);
-                childrenSelection = sel;
-            }
+        const decorations = childrenContext.decorate([item, p]);
+        const { selection } = childrenContext;
+        const selectedPath = getElementSelectionPath(selection);
+        // Only text selections and decorations need the first and last text leaves.
+        const needsTextRange = (selection !== null && !selectedPath) || childrenContext.decorations.length > 0;
+        const range = needsTextRange ? Editor.range(viewContext.editor, p) : null;
+        if (range) {
             for (const dec of childrenContext.decorations) {
-                const d = Range.intersection(dec, range);
-                if (d) {
-                    ds.push(d);
-                }
+                const intersection = Range.intersection(dec, range);
+                if (intersection) decorations.push(intersection);
             }
-            return { selection: sel, childrenSelection, decorations: ds };
-        } else {
-            return { selection: null, childrenSelection: null, decorations: ds };
         }
+
+        if (selectedPath) {
+            return {
+                selection: Path.equals(p, selectedPath) ? selection : null,
+                childrenSelection: Path.isAncestor(p, selectedPath) ? selection : null,
+                decorations
+            };
+        }
+        const textSelection = selection && range && Range.intersection(range, selection);
+        return { selection: textSelection, childrenSelection: textSelection, decorations };
     } catch (error) {
         viewContext.editor.onError({
             code: SlateErrorCode.GetStartPointError,

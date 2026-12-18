@@ -356,6 +356,21 @@ const initialValue = [
 
 basic usage: [https://github.com/pubuzhixing8/slate-angular-basic](https://github.com/pubuzhixing8/slate-angular-basic)
 
+## Selecting a whole element
+
+A non-void element can have an editable body and a header marked `contenteditable="false"`. Enable whole-element selection after calling `withAngular` for the element types you want to support.
+
+```ts
+const editor = withAngular(createEditor());
+editor.isSelectableElement = element => element.type === 'callout';
+```
+
+Click the header or call `AngularEditor.selectElement(editor, path)` to select the element. The method returns `false` and preserves the current selection for an ineligible path or a read-only editor. Clicking the body keeps normal text editing.
+
+Use `this.isElementSelected` in an element component or flavour to show its toolbar. A text caret inside the body also satisfies `isCollapsed`. In plugins, use `AngularEditor.getSelectedElement(editor)` to get the selected `[element, path]` or `null` before treating the selection as a text position.
+
+Copy, cut and delete act on the whole element. Typing and pasting are ignored until you move the caret back into text. Escape clears the selection.
+
 ## Who is using slate-angular?
 
 <table style="margin-top: 20px;">

@@ -1,7 +1,17 @@
-import { DOMNode } from 'slate-dom';
+import { DOMNode, isDOMElement } from 'slate-dom';
 import { getZeroTextNode } from './dom';
 
 export const SLATE_ELEMENT_SELECT_ATTR = 'data-slate-node-select';
+
+// Only clicks inside an explicitly non-editable region can select a whole element.
+// SVG descendants of editable content do not implement HTMLElement.isContentEditable.
+export function isElementSelectionTarget(node: DOMNode): boolean {
+    const target = isDOMElement(node) ? node : node.parentElement;
+    return (
+        target?.closest('[contenteditable]')?.getAttribute('contenteditable') === 'false' &&
+        !target.closest('input, textarea, select, [card-target="card-left"], [card-target="card-right"]')
+    );
+}
 
 export function isElementSelectNode(node: DOMNode | null): boolean {
     if (!node) {
@@ -9,7 +19,7 @@ export function isElementSelectNode(node: DOMNode | null): boolean {
     }
     return !!(
         node.parentElement?.hasAttribute(SLATE_ELEMENT_SELECT_ATTR) ||
-        (node instanceof HTMLElement && node.hasAttribute(SLATE_ELEMENT_SELECT_ATTR))
+        (isDOMElement(node) && node.hasAttribute(SLATE_ELEMENT_SELECT_ATTR))
     );
 }
 

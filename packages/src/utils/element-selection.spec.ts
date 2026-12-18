@@ -8,7 +8,7 @@ import { withAngular } from '../plugins/with-angular';
 import { configureBasicEditableTestingModule } from '../testing';
 import { BaseElementComponent } from '../view/base';
 import { getClipboardFromHTMLText } from './clipboard/clipboard';
-import { ELEMENT_TO_COMPONENT } from './weak-maps';
+import { ELEMENT_TO_COMPONENT, EDITOR_TO_VIRTUAL_SCROLL_SELECTION } from './weak-maps';
 import { SLATE_ELEMENT_SELECT_ATTR } from './element-selection-dom';
 
 @Component({
@@ -24,14 +24,7 @@ import { SLATE_ELEMENT_SELECT_ATTR } from './element-selection-dom';
     `,
     standalone: false
 })
-class TestCompositeBlockComponent extends BaseElementComponent {
-    static latestInstance: TestCompositeBlockComponent | null = null;
-
-    override ngOnInit() {
-        super.ngOnInit();
-        TestCompositeBlockComponent.latestInstance = this;
-    }
-}
+class TestCompositeBlockComponent extends BaseElementComponent {}
 
 @Component({
     selector: 'test-element-selection-editable',
@@ -82,7 +75,6 @@ describe('Element Selection (Node Selection)', () => {
     let component: TestElementSelectionEditableComponent;
 
     beforeEach(fakeAsync(() => {
-        TestCompositeBlockComponent.latestInstance = null;
         configureBasicEditableTestingModule([TestElementSelectionEditableComponent, TestCompositeBlockComponent]);
         fixture = TestBed.createComponent(TestElementSelectionEditableComponent);
         component = fixture.componentInstance;
@@ -95,7 +87,12 @@ describe('Element Selection (Node Selection)', () => {
         window.getSelection()?.removeAllRanges();
     });
 
-    it('should select non-block-card composite element on chrome click without selecting child paragraph', fakeAsync(() => {
+    function selectedComponent() {
+        const [element] = AngularEditor.getSelectedElement(component.editor)!;
+        return ELEMENT_TO_COMPONENT.get(element) as TestCompositeBlockComponent;
+    }
+
+    it('should select the composite on a non-editable header click and return focus to the editor', fakeAsync(() => {
         const rootEl = fixture.debugElement.nativeElement as HTMLElement;
         const tabBtn = rootEl.querySelector('.composite-tab') as HTMLElement;
         const editableEl = component.editable.elementRef.nativeElement as HTMLElement;
@@ -110,9 +107,130 @@ describe('Element Selection (Node Selection)', () => {
             anchor: { path: [1], offset: -3 },
             focus: { path: [1], offset: -3 }
         });
-        expect(TestCompositeBlockComponent.latestInstance?.isCollapsedAndNonReadonly).toBeTrue();
+        expect(selectedComponent().isCollapsedAndNonReadonly).toBeTrue();
         expect(document.activeElement).toBe(editableEl);
         expect(editableEl.querySelector(`[${SLATE_ELEMENT_SELECT_ATTR}]`)).toBeTruthy();
+    }));
+
+    it('should preserve an ordinary text caret when an element is ineligible or a void', fakeAsync(() => {
+        const editor = component.editor;
+        const caret = Editor.start(editor, [0]);
+        Transforms.select(editor, caret);
+        expect(AngularEditor.selectElement(editor, [0])).toBeFalse();
+        editor.isVoid = element => element === editor.children[1];
+        expect(AngularEditor.selectElement(editor, [1])).toBeFalse();
+        expect(editor.selection?.anchor).toEqual(caret);
+        flush();
+    }));
+
+    it('should restore whole-element selection on undo and remove only the same block on redo', fakeAsync(() => {
+        const editor = withHistory(component.editor);
+        const paragraph = editor.children[0];
+        selectComposite();
+        editor.deleteSelectedElement();
+        flush();
+        expect(editor.children).toEqual([paragraph]);
+        editor.undo();
+        flush();
+        expect(AngularEditor.getSelectedElement(editor)?.[1]).toEqual([1]);
+        expect(selectedComponent().isElementSelected).toBeTrue();
+        editor.redo();
+        flush();
+        expect(editor.children).toEqual([paragraph]);
+        expect(AngularEditor.isElementSelected(editor)).toBeFalse();
+    }));
+
+    it('should clear the selection when a selected element merges into its sibling', fakeAsync(() => {
+        const editor = component.editor;
+        Transforms.insertNodes(editor, structuredClone(editor.children[1]), { at: [2] });
+        AngularEditor.selectElement(editor, [2]);
+        editor.apply({ type: 'merge_node', path: [2], position: 1, properties: {} });
+        expect(editor.selection).toBeNull();
+        flush();
+    }));
+
+    it('should reject a saved element selection after its target stops being selectable', fakeAsync(() => {
+        const editor = withHistory(component.editor);
+        selectComposite();
+        const saved = editor.selection!;
+        Transforms.setNodes(editor, { type: 'block-quote' } as Partial<Element>, { at: [1] });
+        expect(editor.selection).toBeNull();
+        Transforms.select(editor, saved);
+        expect(editor.selection).toBeNull();
+        const history = structuredClone(editor.history);
+        Transforms.insertText(editor, 'x', { at: saved.anchor });
+        expect(editor.history).toEqual(history);
+        flush();
+    }));
+
+    it('should not transfer selection to a replacement block at the same path', fakeAsync(() => {
+        selectComposite();
+        const replacement = { ...component.value[1] };
+        component.editable.writeValue([component.value[0], replacement]);
+        expect(component.editor.selection).toBeNull();
+        component.editor.deleteSelectedElement();
+        expect(component.editor.children[1]).toBe(replacement);
+        flush();
+    }));
+
+    it('should not commit an IME session from the hidden caret into a new text selection', fakeAsync(() => {
+        selectComposite();
+        const { editor, editable } = component;
+        const original = editor.children;
+        const el = editable.elementRef.nativeElement;
+        el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+        const range = Editor.range(editor, [0]);
+        Transforms.select(editor, range);
+        el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '字' }));
+        flush();
+        expect(editor.children).toBe(original);
+        expect(editor.selection).toEqual(range);
+        expect(editable.isComposing).toBeFalse();
+    }));
+
+    it('should leave copy inside a header input to the browser', fakeAsync(() => {
+        selectComposite();
+        const input = fixture.nativeElement.querySelector('.composite-input') as HTMLInputElement;
+        input.focus();
+        input.value = 'header';
+        input.select();
+        const copy = new ClipboardEvent('copy', { clipboardData: new DataTransfer(), bubbles: true, cancelable: true });
+        input.dispatchEvent(copy);
+        expect(copy.defaultPrevented).toBeFalse();
+        flush();
+    }));
+
+    it('should keep text editing active on SVG clicks inside editable content', fakeAsync(() => {
+        const { editor } = component;
+        const caret = Editor.start(editor, [1]);
+        Transforms.select(editor, caret);
+        flush();
+        const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        fixture.nativeElement.querySelector('.composite-body').appendChild(icon);
+        icon.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        flush();
+        expect(editor.selection?.anchor).toEqual(caret);
+    }));
+
+    it('should reject direct Slate clipboard insertion before invoking fragment plugins', fakeAsync(() => {
+        selectComposite();
+        const editor = component.editor;
+        const data = new DataTransfer();
+        data.setData('application/x-slate-fragment', btoa(encodeURIComponent(JSON.stringify(editor.getFragment()))));
+        const insertFragment = spyOn(editor, 'insertFragment');
+        expect(editor.insertFragmentData(data)).toBeFalse();
+        expect(insertFragment).not.toHaveBeenCalled();
+    }));
+
+    it('should check the selected root against the viewport and clear any cached text range', fakeAsync(() => {
+        const { editor, editable } = component;
+        editable['inViewportIndics'] = [0, 1];
+        editable.calculateVirtualScrollSelection(Editor.range(editor, [0]));
+        selectComposite();
+        expect(editable.calculateVirtualScrollSelection(editor.selection)).toBe(editor.selection);
+        expect(EDITOR_TO_VIRTUAL_SCROLL_SELECTION.get(editor)).toBeNull();
+        editable['inViewportIndics'] = [0];
+        expect(editable.calculateVirtualScrollSelection(editor.selection)).toBeNull();
     }));
 
     it('should keep element selected and transform path when a block is inserted above', fakeAsync(() => {
@@ -180,6 +298,43 @@ describe('Element Selection (Node Selection)', () => {
         expect(editor.children.length).toBe(1);
     }));
 
+    for (const hook of ['beforeInput', 'keydown', 'cut'] as const) {
+        it(`should not delete a different block selected by a ${hook} handler`, fakeAsync(() => {
+            const { editor, editable } = component;
+            Transforms.insertNodes(editor, structuredClone(editor.children[1]), { at: [2] });
+            AngularEditor.selectElement(editor, [1]);
+            flush();
+            const original = editor.children;
+            editable[hook] = () => AngularEditor.selectElement(editor, [2]);
+            const options = { bubbles: true, cancelable: true };
+            const events = {
+                beforeInput: new InputEvent('beforeinput', { ...options, inputType: 'deleteContentBackward' }),
+                keydown: new KeyboardEvent('keydown', { ...options, key: 'Backspace' }),
+                cut: new ClipboardEvent('cut', { ...options, clipboardData: new DataTransfer() })
+            };
+            editable.elementRef.nativeElement.dispatchEvent(events[hook]);
+            flush();
+            expect(events[hook].defaultPrevented).toBeTrue();
+            expect(editor.children).toBe(original);
+            expect(AngularEditor.getSelectedElement(editor)?.[1]).toEqual([2]);
+        }));
+    }
+
+    it('should ignore backspace from an active composition on the hidden caret', fakeAsync(() => {
+        selectComposite();
+        const { editor, editable } = component;
+        const el = editable.elementRef.nativeElement;
+        const original = editor.children;
+        el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+        el.dispatchEvent(
+            new InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, cancelable: true, isComposing: true })
+        );
+        el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+        flush();
+        expect(editor.children).toBe(original);
+        expect(AngularEditor.isElementSelected(editor)).toBeTrue();
+    }));
+
     it('should resolve an expanded DOM selection from the hidden caret to real text endpoints', fakeAsync(() => {
         const editor = component.editor;
         selectComposite();
@@ -220,9 +375,8 @@ describe('Element Selection (Node Selection)', () => {
         const anchor = editable.querySelector(`[${SLATE_ELEMENT_SELECT_ATTR}]`)!;
         editable.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
         anchor.firstChild!.textContent = '';
-        editable.dispatchEvent(new CompositionEvent('compositionend', { data: '', bubbles: true }));
         const onError = spyOn(component.editor, 'onError');
-        component.editable.toNativeSelection();
+        editable.dispatchEvent(new CompositionEvent('compositionend', { data: '', bubbles: true }));
         flush();
         expect(onError).not.toHaveBeenCalled();
         expect(anchor.textContent).toBe('\uFEFF');
@@ -253,6 +407,7 @@ describe('Element Selection (Node Selection)', () => {
     it('should collapse to the surviving text point when an element endpoint is missing or empty', () => {
         const editor = withAngular(createEditor());
         editor.children = [{ children: [{ text: 'abc' }] }, { children: [] }] as Element[];
+        editor.isSelectableElement = () => true;
         const text = { path: [0, 0], offset: 1 };
         for (const path of [[2], [1]]) {
             Transforms.select(editor, { anchor: { path, offset: -3 }, focus: text });
@@ -328,14 +483,24 @@ describe('Element Selection (Node Selection)', () => {
         Transforms.wrapNodes(editor, { type: 'outer', children: [] } as any, { at: [1] });
         flush();
         selectComposite();
-        const composite = TestCompositeBlockComponent.latestInstance!;
+        const composite = selectedComponent();
         expect(AngularEditor.getSelectedElement(editor)?.[1]).toEqual([1, 0]);
+        expect(composite.isElementSelected).toBeTrue();
         expect(composite.isCollapsedAndNonReadonly).toBeTrue();
         const wrapper = ELEMENT_TO_COMPONENT.get(editor.children[1]) as BaseElementComponent;
         const paragraph = ELEMENT_TO_COMPONENT.get(composite.children[0]) as BaseElementComponent;
+        expect(wrapper.isElementSelected).toBeFalse();
         expect(wrapper.selection).toBeNull();
         expect(composite.childrenContext.selection).toBeNull();
+        expect(paragraph.isElementSelected).toBeFalse();
         expect(paragraph.selection).toBeNull();
+
+        Transforms.select(editor, Editor.start(editor, [1, 0]));
+        flush();
+        expect(composite.isElementSelected).toBeFalse();
+        expect(composite.isCollapsedAndNonReadonly).toBeTrue();
+        expect(paragraph.isElementSelected).toBeFalse();
+        expect(paragraph.isCollapsedAndNonReadonly).toBeTrue();
     }));
 
     it('should keep the block intact during typing, line breaks and paste, then resume normal input', fakeAsync(() => {
@@ -448,7 +613,7 @@ describe('Element Selection (Node Selection)', () => {
     it('should copy and cut the complete composite without its header controls', fakeAsync(() => {
         const editor = component.editor;
         const composite = editor.children[1];
-        const outerDelete = spyOn(editor, 'deleteFragment');
+        const outerDelete = spyOn(editor, 'deleteCutData');
         selectComposite();
         expect(editor.getFragment()).toEqual([composite]);
         for (const type of ['copy', 'cut']) {

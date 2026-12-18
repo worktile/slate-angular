@@ -324,7 +324,7 @@ const customToSlateRange = <T extends boolean>(
         return null as T extends true ? Range | null : Range;
     }
 
-    let range = normalizeElementRange(editor as Editor, { anchor, focus });
+    let range = normalizeElementRange(editor as AngularEditor, { anchor, focus });
     if (!range) {
         return null as T extends true ? Range | null : Range;
     }

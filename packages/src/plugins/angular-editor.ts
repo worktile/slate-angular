@@ -20,6 +20,7 @@ export interface AngularEditor extends CustomDOMEditor {
     onClick: (event: MouseEvent) => void;
     injector: Injector;
     isBlockCard: (node: Node) => boolean;
+    /** Opt in to whole-element selection from non-editable controls. Children remain editable. */
     isSelectableElement: (element: Element) => boolean;
     isExpanded: (node: Element) => boolean;
     isFloating: (node: Element) => boolean;
@@ -101,15 +102,17 @@ export const AngularEditor = {
         );
     },
     getSelectedElement,
+    /** True only for a whole element, never for a text caret or range inside it. */
     isElementSelected(editor: AngularEditor) {
         return !!getSelectedElement(editor);
     },
     /**
-     * Select a whole Slate Element (node selection) without placing a caret inside its children.
+     * Select a whole element and focus the editor. Return false without changing
+     * the current selection if the editor is read-only or the target is ineligible.
      */
-    selectElement(editor: AngularEditor, path: Path) {
+    selectElement(editor: AngularEditor, path: Path): boolean {
         if (DOMEditor.isReadOnly(editor) || !getSelectableElement(editor, path)) {
-            return;
+            return false;
         }
         Transforms.select(editor, createElementPoint(path, ElementPointOffset.Selected));
         const el = EDITOR_TO_ELEMENT.get(editor);
@@ -120,6 +123,7 @@ export const AngularEditor = {
             }
         }
         AngularEditor.focus(editor);
+        return true;
     },
     focus: (editor: AngularEditor, options = { retries: 5 }) => {
         // Return if already focused

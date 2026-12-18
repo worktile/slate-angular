@@ -13,6 +13,7 @@ import {
 import { Descendant, Element, Range, Text } from 'slate';
 import { SlateChildrenOutlet } from '../components/children/children-outlet.component';
 import { AngularEditor } from '../plugins/angular-editor';
+import { isElementSelectionRange } from '../utils/element-point';
 import { ELEMENT_TO_COMPONENT } from '../utils/weak-maps';
 import { SlateChildrenContext, SlateElementContext, SlateLeafContext, SlateTextContext, SlateViewContext } from './context';
 import { hasAfterContextChange, hasBeforeContextChange } from './view-interface';
@@ -109,6 +110,11 @@ export class BaseElementComponent<T extends Element = Element, K extends Angular
 
     get children(): Descendant[] {
         return this._context && this._context.element.children;
+    }
+
+    /** A caret in a child paragraph is collapsed too, but does not select this element. */
+    get isElementSelected(): boolean {
+        return isElementSelectionRange(this.selection);
     }
 
     get isCollapsed() {
