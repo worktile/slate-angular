@@ -1,5 +1,11 @@
 import { getCardTargetAttribute, isCardLeftByTargetAttr } from '../utils/block-card';
-import { createElementPoint, ElementPointOffset, getSelectedElement, isSelectedElementPoint } from '../utils/element-point';
+import {
+    createElementPoint,
+    ElementPointOffset,
+    getSelectedElement,
+    isSelectedElementPoint,
+    normalizeElementRange
+} from '../utils/element-point';
 import { getOrCreateElementSelectNode, isElementSelectNode } from '../utils/element-selection';
 import { BasePoint, BaseRange, Editor, Node, Point, Range, Element, NodeEntry, point } from 'slate';
 import {
@@ -318,7 +324,7 @@ const customToSlateRange = <T extends boolean>(
         return null as T extends true ? Range | null : Range;
     }
 
-    let range: Range = { anchor: anchor as Point, focus: focus as Point };
+    let range = normalizeElementRange(editor as Editor, { anchor, focus });
     // if the selection is a hanging range that ends in a void
     // and the DOM focus is an Element
     // (meaning that the selection ends before the element)

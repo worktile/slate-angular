@@ -11,6 +11,7 @@ import { EDITOR_TO_VIRTUAL_SCROLL_CONFIG } from '../utils/virtual-scroll';
  * An Angular and DOM-specific version of the `Editor` interface.
  */
 export interface AngularEditor extends CustomDOMEditor {
+    deleteSelectedElement: () => void;
     deleteCutData: () => void;
     selectAll: () => void;
     isVisible: (element: Element) => boolean;

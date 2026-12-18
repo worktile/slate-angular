@@ -21,9 +21,9 @@ export function withElementSelection(editor: AngularEditor) {
     } = editor;
 
     // Never fall through to a text command with a stale element point.
-    const removeSelectedElement = () => {
+    editor.deleteSelectedElement = () => {
         if (!isElementSelection(editor.selection)) {
-            return false;
+            return;
         }
         const entry = getSelectedElement(editor);
         if (entry) {
@@ -31,17 +31,19 @@ export function withElementSelection(editor: AngularEditor) {
         } else {
             Transforms.deselect(editor);
         }
-        return true;
     };
 
     editor.deleteBackward = unit => {
-        if (!removeSelectedElement()) deleteBackward(unit);
+        if (isElementSelection(editor.selection)) return editor.deleteSelectedElement();
+        deleteBackward(unit);
     };
     editor.deleteForward = unit => {
-        if (!removeSelectedElement()) deleteForward(unit);
+        if (isElementSelection(editor.selection)) return editor.deleteSelectedElement();
+        deleteForward(unit);
     };
     editor.deleteFragment = options => {
-        if (!removeSelectedElement()) deleteFragment(options);
+        if (isElementSelection(editor.selection)) return editor.deleteSelectedElement();
+        deleteFragment(options);
     };
     editor.getFragment = () => {
         if (!isElementSelection(editor.selection)) return getFragment();
@@ -80,8 +82,17 @@ export function withElementSelection(editor: AngularEditor) {
         if (!isElementSelection(editor.selection)) return move(options);
         const entry = getSelectedElement(editor);
         if (entry) {
-            const target = options?.reverse ? Editor.before(editor, entry[1]) : Editor.after(editor, entry[1]);
-            if (target) Transforms.select(editor, target);
+            const { reverse, edge, unit, distance } = options ?? {};
+            const target = reverse
+                ? Editor.before(editor, entry[1], { unit, distance })
+                : Editor.after(editor, entry[1], { unit, distance });
+            if (!target) return;
+            if (edge) {
+                const key = edge === 'anchor' || edge === 'start' ? 'anchor' : 'focus';
+                Transforms.setSelection(editor, { [key]: target });
+            } else {
+                Transforms.select(editor, target);
+            }
         }
     };
 }

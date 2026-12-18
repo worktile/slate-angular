@@ -23,7 +23,7 @@ import { direction } from 'direction';
 import { isKeyHotkey } from 'is-hotkey';
 import { debounceTime, filter, Subject, tap } from 'rxjs';
 import scrollIntoView from 'scroll-into-view-if-needed';
-import { Descendant, Editor, Element, Node, NodeEntry, Path, Point, Range, Selection, Text as SlateText, Transforms } from 'slate';
+import { Descendant, Editor, Element, Node, NodeEntry, Path, PathRef, Point, Range, Selection, Text as SlateText, Transforms } from 'slate';
 import {
     DOMElement,
     DOMRange,
@@ -68,7 +68,7 @@ import {
 } from '../../utils';
 import { HAS_BEFORE_INPUT_SUPPORT, IS_ANDROID, IS_CHROME, IS_FIREFOX, IS_SAFARI } from '../../utils/environment';
 import Hotkeys from '../../utils/hotkeys';
-import { isElementSelection } from '../../utils/element-point';
+import { getSelectableElement, isElementSelection } from '../../utils/element-point';
 import { restoreDom } from '../../utils/restore-dom';
 import {
     calcBusinessTop,
@@ -128,6 +128,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
     isComposing = false;
     isDraggingInternally = false;
+    private draggedElement?: PathRef;
     isUpdatingSelection = false;
     latestElement = null as DOMElement | null;
 
@@ -295,6 +296,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             IS_READ_ONLY.set(this.editor, this.readonly);
             if (this.readonly) {
                 this.interruptComposition();
+                this.clearInternalDrag();
                 if (AngularEditor.isElementSelected(this.editor)) {
                     Transforms.deselect(this.editor);
                 }
@@ -1589,13 +1591,16 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 event.preventDefault();
 
                 // IMEs can delete provisional composition text before committing it. Never remove the block for this.
-                if (isElementSelection(selection) && (type === 'deleteByComposition' || type === 'deleteCompositionText')) {
+                if (isElementSelection(selection) && type.startsWith('delete')) {
+                    if (type !== 'deleteByComposition' && type !== 'deleteCompositionText') {
+                        editor.deleteSelectedElement();
+                    }
                     return;
                 }
 
                 // COMPAT: If the selection is expanded, even if the command seems like
                 // a delete forward/backward command it should delete the selection.
-                if (selection && (isElementSelection(selection) || Range.isExpanded(selection)) && type.startsWith('delete')) {
+                if (selection && Range.isExpanded(selection) && type.startsWith('delete')) {
                     const direction = type.endsWith('Backward') ? 'backward' : 'forward';
                     Editor.deleteFragment(editor, { direction });
                     return;
@@ -1977,6 +1982,9 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 Transforms.select(this.editor, range);
             }
 
+            this.draggedElement?.unref();
+            const selected = AngularEditor.getSelectedElement(this.editor);
+            this.draggedElement = selected ? Editor.pathRef(this.editor, selected[1]) : undefined;
             this.isDraggingInternally = true;
 
             AngularEditor.setFragmentData(this.editor, event.dataTransfer!, 'drag');
@@ -1987,26 +1995,24 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         const editor = this.editor;
         if (!this.readonly && AngularEditor.hasTarget(this.editor, event.target) && !this.isDOMEventHandled(event, this.drop)) {
             event.preventDefault();
-            // Keep a reference to the dragged range before updating selection
-            const draggedRange = editor.selection;
-
-            // Find the range where the drop happened
-            const range = AngularEditor.findEventRange(editor, event);
-            const data = event.dataTransfer;
-
-            Transforms.select(editor, range);
-
-            if (this.isDraggingInternally) {
-                if (draggedRange) {
-                    Transforms.delete(editor, {
-                        at: draggedRange
-                    });
+            const draggedRange = this.isDraggingInternally ? editor.selection : null;
+            const source = this.draggedElement;
+            try {
+                const range = AngularEditor.findEventRange(editor, event);
+                if (source) {
+                    this.dropSelectedElement(source, range.focus);
+                    return;
                 }
-
-                this.isDraggingInternally = false;
+                if (isElementSelection(draggedRange)) return;
+                Transforms.select(editor, range);
+                if (draggedRange) {
+                    Transforms.delete(editor, { at: draggedRange });
+                }
+            } finally {
+                this.clearInternalDrag();
             }
 
-            AngularEditor.insertData(editor, data!);
+            AngularEditor.insertData(editor, event.dataTransfer!);
 
             // When dragging from another source into the editor, it's possible
             // that the current editor does not have focus.
@@ -2016,14 +2022,39 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         }
     }
 
+    private dropSelectedElement(source: PathRef, target: Point) {
+        const editor = this.editor;
+        const path = source.current;
+        if (!path || Path.isCommon(path, target.path)) return;
+        const entry = getSelectableElement(editor, path);
+        if (!entry || Editor.void(editor, { at: target })) return;
+
+        // insertFragment would merge the block's text into the destination paragraph.
+        // Check the insertion before removing the source in case a plugin rejects the drop.
+        Editor.withoutNormalizing(editor, () => {
+            Transforms.insertNodes(editor, entry[0], { at: target, select: true });
+            const inserted = Editor.above(editor, { match: node => node === entry[0] });
+            if (inserted && source.current && !Path.equals(source.current, inserted[1])) {
+                Transforms.removeNodes(editor, { at: source.current });
+            }
+        });
+        AngularEditor.focus(editor);
+    }
+
+    private clearInternalDrag() {
+        this.draggedElement?.unref();
+        this.draggedElement = undefined;
+        this.isDraggingInternally = false;
+    }
+
     private onDOMDragEnd(event: DragEvent) {
-        if (
-            !this.readonly &&
-            this.isDraggingInternally &&
-            AngularEditor.hasTarget(this.editor, event.target) &&
-            !this.isDOMEventHandled(event, this.dragEnd)
-        ) {
-            this.isDraggingInternally = false;
+        if (!this.isDraggingInternally) return;
+        try {
+            if (!this.readonly && AngularEditor.hasTarget(this.editor, event.target)) {
+                this.isDOMEventHandled(event, this.dragEnd);
+            }
+        } finally {
+            this.clearInternalDrag();
         }
     }
 
@@ -2096,7 +2127,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 // properly. In Chrome, the selection isn't properly extended.
                 // And in Firefox, the selection isn't properly collapsed.
                 // (2017/10/17)
-                if (isElementSelection(selection) && (nativeEvent.key === 'ArrowUp' || nativeEvent.key === 'ArrowDown')) {
+                if (isElementSelection(selection) && (Hotkeys.isMoveUp(nativeEvent) || Hotkeys.isMoveDown(nativeEvent))) {
                     event.preventDefault();
                     Transforms.move(editor, { reverse: nativeEvent.key === 'ArrowUp' });
                     return;
@@ -2203,14 +2234,9 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 }
 
                 if (isElementSelection(selection)) {
-                    if (Hotkeys.isDeleteBackward(nativeEvent)) {
+                    if (Hotkeys.isDeleteBackward(nativeEvent) || Hotkeys.isDeleteForward(nativeEvent)) {
                         event.preventDefault();
-                        Editor.deleteBackward(editor, { unit: 'block' });
-                        return;
-                    }
-                    if (Hotkeys.isDeleteForward(nativeEvent)) {
-                        event.preventDefault();
-                        Editor.deleteForward(editor, { unit: 'block' });
+                        editor.deleteSelectedElement();
                         return;
                     }
                     if (nativeEvent.key === 'Escape') {
@@ -2409,6 +2435,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     //#endregion
 
     ngOnDestroy() {
+        this.clearInternalDrag();
         this.isComposing = false;
         this.composition = null;
         this.editorResizeObserver?.disconnect();

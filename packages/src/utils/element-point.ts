@@ -27,3 +27,18 @@ export function getSelectableElement(editor: AngularEditor, path: Path): NodeEnt
 export function getSelectedElement(editor: AngularEditor): NodeEntry<Element> | null {
     return editor.selection && isElementSelection(editor.selection) ? getSelectableElement(editor, editor.selection.anchor.path) : null;
 }
+
+// An expanded selection must have text endpoints. Keep the whole selected element
+// inside the range, including when extending backwards from the hidden DOM caret.
+export function normalizeElementRange(editor: Editor, range: Range): Range {
+    const { anchor, focus } = range;
+    if ((!isSelectedElementPoint(anchor) && !isSelectedElementPoint(focus)) || Range.isCollapsed(range)) {
+        return range;
+    }
+    const backward = Range.isBackward(range);
+    const toText = (point: Point, end: boolean) => {
+        if (!isSelectedElementPoint(point)) return point;
+        return end ? Editor.end(editor, point.path) : Editor.start(editor, point.path);
+    };
+    return { ...range, anchor: toText(anchor, backward), focus: toText(focus, !backward) };
+}

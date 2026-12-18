@@ -31,9 +31,9 @@ export function getOrCreateElementSelectNode(editorElement: HTMLElement): Text {
         anchor.appendChild(getZeroTextNode());
         editorElement.appendChild(anchor);
     }
-    if (!anchor.firstChild || anchor.firstChild.nodeType !== Node.TEXT_NODE) {
-        anchor.textContent = '';
-        anchor.appendChild(getZeroTextNode());
+    // A cancelled IME composition can empty the text or leave extra nodes behind.
+    if (anchor.childNodes.length !== 1 || anchor.firstChild?.nodeType !== Node.TEXT_NODE || anchor.firstChild.textContent !== '\uFEFF') {
+        anchor.replaceChildren(getZeroTextNode());
     }
     return anchor.firstChild as Text;
 }

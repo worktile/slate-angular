@@ -15,7 +15,7 @@ import { buildHTMLText, getClipboardData, setClipboardData } from '../utils/clip
 import { AngularEditor } from './angular-editor';
 import { withElementSelection } from './with-element-selection';
 import { Key, NODE_TO_KEY, withDOM } from 'slate-dom';
-import { getSelectedElement, isElementSelection } from '../utils/element-point';
+import { getSelectedElement, isElementSelection, normalizeElementRange } from '../utils/element-point';
 import { getPlainText, isDOMText } from '../utils/dom';
 
 export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x-slate-fragment') => {
@@ -160,7 +160,9 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
     e.deleteCutData = () => {
         const { selection } = editor;
         if (selection) {
-            if (isElementSelection(selection) || Range.isExpanded(selection)) {
+            if (isElementSelection(selection)) {
+                e.deleteSelectedElement();
+            } else if (Range.isExpanded(selection)) {
                 Editor.deleteFragment(editor);
             } else {
                 const node = Node.parent(editor, selection.anchor.path);
@@ -228,6 +230,16 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
     // exist issue for move operation in withDOM
     e.apply = (op: Operation) => {
         const matches: [Path | PathRef, Key][] = [];
+
+        // set_selection may change just one endpoint (e.g. Transforms.setPoint).
+        // Normalize the complete range and keep the inverse operation consistent.
+        if (op.type === 'set_selection' && op.newProperties) {
+            const next = { ...e.selection, ...op.newProperties } as Range;
+            const normalized = normalizeElementRange(e, next);
+            if (normalized !== next) {
+                op = { type: 'set_selection', properties: e.selection, newProperties: normalized };
+            }
+        }
 
         switch (op.type) {
             case 'insert_text':
