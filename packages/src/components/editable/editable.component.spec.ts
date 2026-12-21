@@ -45,10 +45,11 @@ describe('Editable Component', () => {
         return event;
     }
 
-    it('routes whole-element backspace and delete through their normal commands', fakeAsync(() => {
+    it('routes whole-element deletions through their normal commands', fakeAsync(() => {
         const { editor, host } = renderText();
         const backward = spyOn(editor, 'deleteBackward');
         const forward = spyOn(editor, 'deleteForward');
+        const fragment = spyOn(editor, 'deleteFragment');
         Transforms.select(editor, { path: [0], offset: -3 });
         flush();
 
@@ -56,6 +57,9 @@ describe('Editable Component', () => {
         expect(backward).toHaveBeenCalledOnceWith('character');
         host.dispatchEvent(safariInput('beforeinput', 'deleteContentForward'));
         expect(forward).toHaveBeenCalledOnceWith('character');
+        host.dispatchEvent(safariInput('beforeinput', 'deleteByCut'));
+        host.dispatchEvent(safariInput('beforeinput', 'deleteByDrag'));
+        expect(fragment).toHaveBeenCalledTimes(2);
     }));
 
     it('deletes a whole element only once for an entire line and skips composition cleanup', fakeAsync(() => {

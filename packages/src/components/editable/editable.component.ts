@@ -1597,7 +1597,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             try {
                 event.preventDefault();
 
-                if (selectedPath && (this.isComposing || event.isComposing) && type?.startsWith('delete')) return;
+                const composing = this.isComposing || event.isComposing;
+                if (selectedPath && (type === 'deleteByComposition' || (composing && type?.startsWith('delete')))) return;
 
                 // COMPAT: If the selection is expanded, even if the command seems like
                 // a delete forward/backward command it should delete the selection.
@@ -1611,7 +1612,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                     case 'deleteByComposition':
                     case 'deleteByCut':
                     case 'deleteByDrag': {
-                        if (!selectedPath) Editor.deleteFragment(editor);
+                        Editor.deleteFragment(editor);
                         break;
                     }
 
