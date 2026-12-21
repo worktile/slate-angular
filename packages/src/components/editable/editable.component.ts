@@ -295,6 +295,9 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             IS_READ_ONLY.set(this.editor, this.readonly);
             if (this.readonly) {
                 this.interruptComposition();
+                if (getElementSelectionPath(this.editor.selection)) {
+                    AngularEditor.deselect(this.editor);
+                }
             }
             this.render();
             this.toSlateSelection();
@@ -1806,11 +1809,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         ) {
             const node = AngularEditor.toSlateNode(this.editor, event.target);
             const path = AngularEditor.findPath(this.editor, node);
-            const start = Editor.start(this.editor, path);
-            const end = Editor.end(this.editor, path);
-
-            const startVoid = Editor.void(this.editor, { at: start });
-            const endVoid = Editor.void(this.editor, { at: end });
 
             if (event.detail === TRIPLE_CLICK && path.length >= 1) {
                 let blockPath = path;
@@ -1827,6 +1825,16 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 Transforms.select(this.editor, range);
                 return;
             }
+
+            if (Element.isElement(node) && isElementSelectionClick(event) && AngularEditor.selectElement(this.editor, path)) {
+                return;
+            }
+
+            const start = Editor.start(this.editor, path);
+            const end = Editor.end(this.editor, path);
+
+            const startVoid = Editor.void(this.editor, { at: start });
+            const endVoid = Editor.void(this.editor, { at: end });
 
             if (
                 startVoid &&
@@ -2420,6 +2428,17 @@ export const defaultScrollSelectionIntoView = (editor: AngularEditor, domRange: 
         });
         delete (leafEl as any).getBoundingClientRect;
     }
+};
+
+const isElementSelectionClick = (event: MouseEvent) => {
+    const { target } = event;
+    return (
+        !event.defaultPrevented &&
+        !event.shiftKey &&
+        isDOMElement(target) &&
+        target.closest('[contenteditable]')?.getAttribute('contenteditable') === 'false' &&
+        !target.closest('input, textarea, select, [card-target="card-left"], [card-target="card-right"]')
+    );
 };
 
 /**

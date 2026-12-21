@@ -45,6 +45,23 @@ describe('Editable Component', () => {
         return event;
     }
 
+    it('does not activate or retain a whole-element selection in read-only mode', fakeAsync(() => {
+        const { editor } = renderText();
+        editor.isSelectableElement = () => true;
+        expect(AngularEditor.selectElement(editor, [0])).toBeTrue();
+        flush();
+        component.readonly = true;
+        fixture.detectChanges();
+        flush();
+        expect(AngularEditor.isElementSelected(editor)).toBeFalse();
+        expect(AngularEditor.selectElement(editor, [0])).toBeFalse();
+
+        component.readonly = false;
+        fixture.detectChanges();
+        flush();
+        expect(AngularEditor.isElementSelected(editor)).toBeFalse();
+    }));
+
     it('routes whole-element deletions through their normal commands', fakeAsync(() => {
         const { editor, host } = renderText();
         const backward = spyOn(editor, 'deleteBackward');

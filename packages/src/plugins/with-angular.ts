@@ -194,6 +194,8 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
 
     e.isBlockCard = element => false;
 
+    e.isSelectableElement = () => false;
+
     e.isExpanded = element => true;
 
     e.onError = (errorData: SlateError) => {

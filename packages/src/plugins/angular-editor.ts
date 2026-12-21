@@ -2,10 +2,12 @@ import { Editor, Node, Path, Transforms, Element } from 'slate';
 import { Injector } from '@angular/core';
 import { SlateError } from '../types/error';
 import { FAKE_LEFT_BLOCK_CARD_OFFSET, FAKE_RIGHT_BLOCK_CARD_OFFSET } from '../utils/block-card';
-import { getSelectedElement } from '../utils/element-selection';
+import { ELEMENT_SELECTION_OFFSET, getElementSelectionTarget, getSelectedElement } from '../utils/element-selection';
 import { CustomDOMEditor } from './with-dom';
-import { DOMEditor, EDITOR_TO_ELEMENT, IS_FOCUSED } from 'slate-dom';
+import { DOMEditor, EDITOR_TO_ELEMENT, IS_FOCUSED, NODE_TO_ELEMENT } from 'slate-dom';
+import { getSelection } from '../utils/dom';
 import { ClipboardData } from '../types/clipboard';
+import { isPointVisible } from '../utils/visible-selection';
 import { EDITOR_TO_VIRTUAL_SCROLL_CONFIG } from '../utils/virtual-scroll';
 
 /**
@@ -20,6 +22,8 @@ export interface AngularEditor extends CustomDOMEditor {
     onClick: (event: MouseEvent) => void;
     injector: Injector;
     isBlockCard: (node: Node) => boolean;
+    /** Opt non-void elements into whole-element selection. Disabled by default. */
+    isSelectableElement: (element: Element) => boolean;
     isExpanded: (node: Element) => boolean;
     isFloating: (node: Element) => boolean;
     getRoughHeight: (node: Element, defaultHeight?: number) => number;
@@ -60,6 +64,28 @@ export const AngularEditor = {
 
     isLeafBlock(editor: AngularEditor, node: Node): boolean {
         return Element.isElement(node) && !editor.isInline(node) && Editor.hasInlines(editor, node);
+    },
+
+    /** Select an opted-in element and focus the editor. On failure, leave the selection and focus unchanged. */
+    selectElement(editor: AngularEditor, path: Path): boolean {
+        if (DOMEditor.isReadOnly(editor)) return false;
+        const entry = getElementSelectionTarget(editor, path);
+        if (!entry || !editor.isSelectableElement(entry[0])) return false;
+
+        const point = { path, offset: ELEMENT_SELECTION_OFFSET };
+        if (!isPointVisible(editor, point)) return false;
+
+        const previous = editor.selection;
+        Transforms.select(editor, point);
+        const el = EDITOR_TO_ELEMENT.get(editor);
+        el?.focus({ preventScroll: true });
+
+        // Slate skips identical selections, but a header control may have moved the native caret.
+        if (el && editor.selection === previous && NODE_TO_ELEMENT.has(entry[0])) {
+            const root = DOMEditor.findDocumentOrShadowRoot(editor);
+            getSelection(root)?.collapse(...DOMEditor.toDOMPoint(editor, point));
+        }
+        return true;
     },
 
     /** Return the whole selected element, or null for text selections and block card cursors. */
