@@ -120,14 +120,19 @@ const customToDOMPoint = (editor: AngularEditor, point: Point): DOMPoint => {
 };
 DOMEditor.toDOMPoint = customToDOMPoint as unknown as (editor: DOMEditor, point: BasePoint) => DOMPoint;
 
-const toSlatePointForBlockCard = (editor: AngularEditor, domPoint: DOMPoint, nearestNode: DOMNode): Point | undefined => {
+const toSlatePointForBlockCard = (
+    editor: AngularEditor,
+    domPoint: DOMPoint,
+    nearestNode: DOMNode,
+    isCollapsed?: boolean
+): Point | undefined => {
     const [domNode] = domPoint;
     const cardTargetAttr = getCardTargetAttribute(domNode);
     if (cardTargetAttr) {
-        const domSelection = window.getSelection();
         const blockCardEntry = CustomDOMEditor.toSlateCardEntry(editor, domNode) || CustomDOMEditor.toSlateCardEntry(editor, nearestNode);
         const [, blockPath] = blockCardEntry;
-        if (domSelection!.isCollapsed) {
+        // Only standalone points need the live selection. A supplied range can differ from it.
+        if (isCollapsed ?? window.getSelection()?.isCollapsed) {
             if (isCardLeftByTargetAttr(cardTargetAttr)) {
                 return { path: blockPath, offset: FAKE_LEFT_BLOCK_CARD_OFFSET };
             } else {
@@ -149,6 +154,7 @@ const customToSlatePoint = <T extends boolean>(
         exactMatch: boolean;
         suppressThrow: T;
         searchDirection?: 'forward' | 'backward';
+        isCollapsed?: boolean;
     }
 ): T extends true ? Point | null : Point => {
     const { exactMatch, suppressThrow } = options;
@@ -157,7 +163,7 @@ const customToSlatePoint = <T extends boolean>(
     let textNode: DOMElement | null = null;
     let offset = 0;
 
-    const slatePointForBlockCard = toSlatePointForBlockCard(editor, domPoint, nearestNode);
+    const slatePointForBlockCard = toSlatePointForBlockCard(editor, domPoint, nearestNode, options.isCollapsed);
     if (slatePointForBlockCard) {
         return slatePointForBlockCard;
     }
@@ -287,14 +293,13 @@ const customToSlateRange = <T extends boolean>(
         throw new Error(`Cannot resolve a Slate range from DOM range: ${domRange}`);
     }
 
-    const anchor = DOMEditor.toSlatePoint(editor, [anchorNode, anchorOffset], { suppressThrow: !!suppressThrow, exactMatch: !!exactMatch });
+    const pointOptions = { suppressThrow: !!suppressThrow, exactMatch: !!exactMatch, isCollapsed };
+    const anchor = DOMEditor.toSlatePoint(editor, [anchorNode, anchorOffset], pointOptions);
     if (!anchor) {
         return null as T extends true ? Range | null : Range;
     }
 
-    const focus = isCollapsed
-        ? anchor
-        : DOMEditor.toSlatePoint(editor, [focusNode, focusOffset], { suppressThrow: !!suppressThrow, exactMatch: !!exactMatch });
+    const focus = isCollapsed ? anchor : DOMEditor.toSlatePoint(editor, [focusNode, focusOffset], pointOptions);
     if (!focus) {
         return null as T extends true ? Range | null : Range;
     }
