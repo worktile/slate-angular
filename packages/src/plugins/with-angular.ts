@@ -1,5 +1,5 @@
 import { Editor, Element, Node, Operation, Path, PathRef, Range, Transforms } from 'slate';
-import { OriginEvent } from '../types/clipboard';
+import { ClipboardData, OriginEvent } from '../types/clipboard';
 import { SlateError } from '../types/error';
 import {
     clampSelectionToVisibleRange,
@@ -12,6 +12,7 @@ import {
     VIRTUAL_SCROLL_DEFAULT_BLOCK_HEIGHT
 } from '../utils';
 import { getClipboardData, setClipboardData } from '../utils/clipboard/clipboard';
+import { setElementClipboardData } from '../utils/clipboard/element';
 import { isElementSelectionRange } from '../utils/element-point';
 import { AngularEditor } from './angular-editor';
 import { withElementSelection } from './with-element-selection';
@@ -29,6 +30,10 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
 
         if (!selection) {
             return;
+        }
+
+        if (isElementSelectionRange(selection)) {
+            return setElementClipboardData(e, dataTransfer);
         }
 
         const [start] = Range.edges(selection);
@@ -139,7 +144,9 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
     e.deleteCutData = () => {
         const { selection } = editor;
         if (selection) {
-            if (Range.isExpanded(selection)) {
+            if (isElementSelectionRange(selection)) {
+                e.deleteSelectedElement();
+            } else if (Range.isExpanded(selection)) {
                 Editor.deleteFragment(editor);
             } else {
                 const node = Node.parent(editor, selection.anchor.path);
@@ -150,31 +157,50 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
         }
     };
 
-    // Clipboard reads can outlive the original text selection. Recheck the
-    // destination after each await, including before the plain-text fallback.
-    e.insertData = async data => {
+    // slate-dom reports success as soon as it finds data, even if insertion was skipped.
+    const { insertFragmentData, insertTextData } = e;
+    e.insertFragmentData = data => !isElementSelectionRange(e.selection) && insertFragmentData(data);
+    e.insertTextData = data => !isElementSelectionRange(e.selection) && insertTextData(data);
+
+    e.insertData = async (data: DataTransfer) => {
+        if (isElementSelectionRange(e.selection)) return;
         const inserted = await e.customInsertFragmentData(data, null);
         if (!inserted && !isElementSelectionRange(e.selection)) {
             e.insertTextData(data);
         }
     };
 
-    e.customInsertFragmentData = async (data, context) => {
-        const clipboard = context ?? (await getClipboardData(data));
-        if (!clipboard?.elements || isElementSelectionRange(e.selection)) return false;
-        e.insertFragment(clipboard.elements);
-        return true;
+    e.customInsertFragmentData = async (data: DataTransfer, contextClipboardData: ClipboardData | null): Promise<boolean> => {
+        /**
+         * Checking copied fragment from application/x-slate-fragment or data-slate-fragment
+         */
+        const clipboardData = contextClipboardData || (await getClipboardData(data));
+        // The selection may have changed while reading the clipboard.
+        if (clipboardData && clipboardData.elements && !isElementSelectionRange(e.selection)) {
+            e.insertFragment(clipboardData.elements);
+            return true;
+        }
+        return false;
     };
 
-    e.customInsertTextData = async data => {
-        const clipboard = await getClipboardData(data);
-        if (!clipboard?.text || isElementSelectionRange(e.selection)) return false;
-        const lines = clipboard.text.split(/\r\n|\r|\n/);
-        for (const [index, line] of lines.entries()) {
-            if (index) Transforms.splitNodes(e, { always: true });
-            e.insertText(line);
+    e.customInsertTextData = async (data: DataTransfer): Promise<boolean> => {
+        const clipboardData = await getClipboardData(data);
+
+        if (clipboardData && clipboardData.text && !isElementSelectionRange(e.selection)) {
+            const lines = clipboardData.text.split(/\r\n|\r|\n/);
+            let split = false;
+
+            for (const line of lines) {
+                if (split) {
+                    Transforms.splitNodes(e, { always: true });
+                }
+
+                e.insertText(line);
+                split = true;
+            }
+            return true;
         }
-        return true;
+        return false;
     };
 
     e.onKeydown = () => {};

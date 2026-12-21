@@ -1903,22 +1903,17 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         if (!AngularEditor.hasTarget(this.editor, event.target) || isTargetInsideVoid(this.editor, event.target)) {
             return;
         }
-        // A composition at the hidden caret has no text destination, even if the
-        // selection moved before compositionend. Never commit it into a new range.
-        if (this.composition?.startedOnElement || isElementSelectionRange(this.editor.selection)) {
+        // Never commit an interrupted composition or one started at the hidden element caret.
+        const elementCaret = this.composition?.startedOnElement || isElementSelectionRange(this.editor.selection);
+        if (elementCaret || (!this.isComposing && this.composition)) {
             this.isComposing = false;
             this.syncCompositionDOM();
             this.composition = null;
             this.compositionEnd?.(event);
-            this.render();
-            this.toNativeSelection(false);
-            return;
-        }
-        if (!this.isComposing && this.composition) {
-            // Notify listeners even when the interrupted text must not be committed.
-            this.syncCompositionDOM();
-            this.composition = null;
-            this.compositionEnd?.(event);
+            if (elementCaret) {
+                this.render();
+                this.toNativeSelection(false);
+            }
             return;
         }
         if (this.readonly) {
@@ -1951,7 +1946,10 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
     private onDOMCopy(event: ClipboardEvent) {
         // Form controls own their native selection independently of Slate's hidden caret.
-        if (isDOMElement(event.target) && event.target.closest('input, textarea, select')) return;
+        const { target } = event;
+        if (isElementSelectionRange(this.editor.selection) && isDOMElement(target) && target.closest('input, textarea, select')) {
+            return;
+        }
         const window = AngularEditor.getWindow(this.editor);
         const domSelection = window.getSelection();
         const isOutsideSlate = !hasStringTarget(domSelection) && isTargetInsideVoid(this.editor, event.target);
@@ -2113,16 +2111,12 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMKeydown(event: KeyboardEvent) {
-        if (
-            !event.ctrlKey &&
-            !event.metaKey &&
-            !event.altKey &&
-            (event.key?.length === 1 || event.key === 'Enter') &&
-            this.preventInputOnSelectedElement(event)
-        ) {
-            return;
-        }
         const editor = this.editor;
+        if (isElementSelectionRange(editor.selection)) {
+            if (event.isComposing) return;
+            const typing = !event.ctrlKey && !event.metaKey && !event.altKey && (event.key?.length === 1 || event.key === 'Enter');
+            if (typing && this.preventInputOnSelectedElement(event)) return;
+        }
         const root = AngularEditor.findDocumentOrShadowRoot(this.editor);
         const { activeElement } = root;
         if (

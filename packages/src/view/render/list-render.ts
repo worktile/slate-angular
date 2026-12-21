@@ -371,7 +371,7 @@ export function getContext(
 }
 
 export function createChildrenContext(context: SlateElementContext): SlateChildrenContext {
-    // Custom renderers may omit childrenSelection. An explicit null stops propagation at the selected element.
+    // Text selections flow to children by default. An explicit null stops at the selected element.
     const { element, childrenSelection = context.selection, decorations, decorate, readonly } = context;
     return { parent: element, selection: childrenSelection, decorations, decorate, readonly };
 }
@@ -382,7 +382,7 @@ export function getCommonContext(
     parentPath: Path,
     viewContext: SlateViewContext,
     childrenContext: SlateChildrenContext
-): { selection: Range | null; childrenSelection: Range | null; decorations: Range[] } {
+): { selection: Range | null; childrenSelection?: Range | null; decorations: Range[] } {
     const p = parentPath.concat(index);
     try {
         const decorations = childrenContext.decorate([item, p]);
@@ -405,14 +405,13 @@ export function getCommonContext(
                 decorations
             };
         }
-        const textSelection = selection && range && Range.intersection(range, selection);
-        return { selection: textSelection, childrenSelection: textSelection, decorations };
+        return { selection: selection && range && Range.intersection(range, selection), decorations };
     } catch (error) {
         viewContext.editor.onError({
             code: SlateErrorCode.GetStartPointError,
             nativeError: error
         });
-        return { selection: null, childrenSelection: null, decorations: [] };
+        return { selection: null, decorations: [] };
     }
 }
 

@@ -13,8 +13,8 @@ export function createElementPoint(path: Path, offset: ElementPointOffset): Poin
     return { path, offset };
 }
 
-export function isSelectedElementPoint(point: Point): boolean {
-    return point.offset === ElementPointOffset.Selected;
+export function isSelectedElementPoint(point?: Point): boolean {
+    return point?.offset === ElementPointOffset.Selected;
 }
 
 // Check the shape even if the target has disappeared. Text commands must still ignore it.
@@ -27,10 +27,10 @@ export function isElementSelectionRange(selection: Range | null): boolean {
     return getElementSelectionPath(selection) !== null;
 }
 
-// Explicit locations can be points, ranges (including partially extended ones), or ordinary paths.
-export function hasSelectedElementPoint(at: Location | null): boolean {
-    if (!at || Path.isPath(at)) return false;
-    return Point.isPoint(at) ? isSelectedElementPoint(at) : isSelectedElementPoint(at.anchor) || isSelectedElementPoint(at.focus);
+// A set_selection operation can update just one endpoint.
+export function hasSelectedElementPoint(at: Location | Partial<Range> | null): boolean {
+    if (!at || Array.isArray(at)) return false;
+    return 'path' in at ? isSelectedElementPoint(at) : isSelectedElementPoint(at.anchor) || isSelectedElementPoint(at.focus);
 }
 
 export function getSelectableElement(editor: AngularEditor, path: Path): NodeEntry<Element> | null {

@@ -127,7 +127,7 @@ describe('Element Selection (Node Selection)', () => {
         const editor = withHistory(component.editor);
         const paragraph = editor.children[0];
         selectComposite();
-        editor.deleteSelectedElement();
+        editor.deleteFragment();
         flush();
         expect(editor.children).toEqual([paragraph]);
         editor.undo();
@@ -188,6 +188,16 @@ describe('Element Selection (Node Selection)', () => {
         expect(editable.isComposing).toBeFalse();
     }));
 
+    it('should preserve the host copy callback when element selection is disabled', fakeAsync(() => {
+        component.editor.isSelectableElement = () => false;
+        const onCopy = jasmine.createSpy('copy').and.callFake((event: ClipboardEvent) => event.preventDefault());
+        component.editable.copy = onCopy;
+        const input = fixture.nativeElement.querySelector('.composite-input') as HTMLInputElement;
+        input.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true }));
+        expect(onCopy).toHaveBeenCalledTimes(1);
+        flush();
+    }));
+
     it('should leave copy inside a header input to the browser', fakeAsync(() => {
         selectComposite();
         const input = fixture.nativeElement.querySelector('.composite-input') as HTMLInputElement;
@@ -217,8 +227,10 @@ describe('Element Selection (Node Selection)', () => {
         const editor = component.editor;
         const data = new DataTransfer();
         data.setData('application/x-slate-fragment', btoa(encodeURIComponent(JSON.stringify(editor.getFragment()))));
+        data.setData('text/plain', 'ignored');
         const insertFragment = spyOn(editor, 'insertFragment');
         expect(editor.insertFragmentData(data)).toBeFalse();
+        expect(editor.insertTextData(data)).toBeFalse();
         expect(insertFragment).not.toHaveBeenCalled();
     }));
 
@@ -234,9 +246,7 @@ describe('Element Selection (Node Selection)', () => {
     }));
 
     it('should keep element selected and transform path when a block is inserted above', fakeAsync(() => {
-        const tabBtn = (fixture.debugElement.nativeElement as HTMLElement).querySelector('.composite-tab') as HTMLElement;
-        tabBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-        flush();
+        selectComposite();
 
         Transforms.insertNodes(component.editor, { type: 'paragraph', children: [{ text: 'New top' }] } as any, { at: [0] });
         flush();
@@ -325,6 +335,7 @@ describe('Element Selection (Node Selection)', () => {
         const { editor, editable } = component;
         const el = editable.elementRef.nativeElement;
         const original = editor.children;
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', isComposing: true, bubbles: true, cancelable: true }));
         el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
         el.dispatchEvent(
             new InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, cancelable: true, isComposing: true })
@@ -533,6 +544,9 @@ describe('Element Selection (Node Selection)', () => {
         );
         expect(editor.getMarks()).toBeNull();
         editor.insertBreak();
+        editor.insertSoftBreak();
+        editor.addMark('bold', true);
+        editor.insertText('ignored');
         editor.insertFragment([{ text: 'paste' }]);
         const data = new DataTransfer();
         data.setData('text/plain', 'first\nsecond');
@@ -545,7 +559,7 @@ describe('Element Selection (Node Selection)', () => {
         Transforms.select(editor, { path: [0, 0], offset: 0 });
         editor.insertText('x');
         flush();
-        expect((editor.children[0] as any).children[0].text).toBe('xBefore composite block');
+        expect((editor.children[0] as Element).children).toEqual([{ text: 'xBefore composite block' }]);
     }));
 
     it('should guard explicit element points and ranges while allowing edits at a real text point', fakeAsync(() => {
@@ -641,6 +655,18 @@ describe('Element Selection (Node Selection)', () => {
         expect(AngularEditor.isElementSelected(editor)).toBeTrue();
     }));
 
+    it('should serialize the fragment returned by the host copy hook', fakeAsync(() => {
+        selectComposite();
+        const editor = component.editor;
+        const cleaned: Element = { type: 'paragraph', children: [{ text: 'cleaned' }] };
+        spyOn(editor, 'getFragment').and.returnValue([cleaned]);
+        const data = new DataTransfer();
+        editor.setFragmentData(data);
+        expect(getClipboardFromHTMLText(data.getData('text/html'))?.elements).toEqual([cleaned]);
+        expect(data.getData('text/plain')).toBe('cleaned');
+        expect(Editor.string(editor, [1])).toBe('Inside composite body');
+    }));
+
     it('should fall back to the system clipboard when copy has no DataTransfer', fakeAsync(() => {
         const clipboard = jasmine.createSpyObj<Clipboard>('clipboard', ['writeText']);
         clipboard.writeText.and.resolveTo();
@@ -673,9 +699,7 @@ describe('Element Selection (Node Selection)', () => {
     }));
 
     it('should clear element selection when switching to readonly and not resurrect on editable restore', fakeAsync(() => {
-        const tabBtn = (fixture.debugElement.nativeElement as HTMLElement).querySelector('.composite-tab') as HTMLElement;
-        tabBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-        flush();
+        selectComposite();
         expect(AngularEditor.isElementSelected(component.editor)).toBeTrue();
 
         component.readonly = true;
