@@ -52,24 +52,14 @@ const toDOMPointForBlockCard = (editor: AngularEditor, point: Point): DOMPoint |
     const [node] = Editor.node(editor, point.path);
     const [parentNode] = Editor.parent(editor, point.path);
     if (editor.isBlockCard(parentNode) || editor.isBlockCard(node)) {
-        if (point.offset < 0) {
-            if (point.offset === FAKE_LEFT_BLOCK_CARD_OFFSET) {
-                const cursorNode = CustomDOMEditor.getCardCursorNode(editor, node, { direction: 'left' });
-                return [cursorNode!, 1];
-            } else {
-                const cursorNode = CustomDOMEditor.getCardCursorNode(editor, node, { direction: 'right' });
-                return [cursorNode!, 1];
-            }
+        if (point.offset === FAKE_LEFT_BLOCK_CARD_OFFSET || point.offset === FAKE_RIGHT_BLOCK_CARD_OFFSET) {
+            const direction = point.offset === FAKE_LEFT_BLOCK_CARD_OFFSET ? 'left' : 'right';
+            return [CustomDOMEditor.getCardCursorNode(editor, node, { direction })!, 1];
         }
-        if (editor.selection && Range.isExpanded(editor.selection)) {
-            const [start, end] = Range.edges(editor.selection);
-            if (start === point) {
-                const cursorNode = CustomDOMEditor.getCardCursorNode(editor, parentNode, { direction: 'left' });
-                return [cursorNode!, 1];
-            } else {
-                const cursorNode = CustomDOMEditor.getCardCursorNode(editor, parentNode, { direction: 'right' });
-                return [cursorNode!, 1];
-            }
+        if (point.offset >= 0 && editor.selection && Range.isExpanded(editor.selection)) {
+            const [start] = Range.edges(editor.selection);
+            const direction = start === point ? 'left' : 'right';
+            return [CustomDOMEditor.getCardCursorNode(editor, parentNode, { direction })!, 1];
         }
     }
 };
@@ -139,9 +129,9 @@ const toSlatePointForBlockCard = (editor: AngularEditor, domPoint: DOMPoint, nea
         const [, blockPath] = blockCardEntry;
         if (domSelection!.isCollapsed) {
             if (isCardLeftByTargetAttr(cardTargetAttr)) {
-                return { path: blockPath, offset: -1 };
+                return { path: blockPath, offset: FAKE_LEFT_BLOCK_CARD_OFFSET };
             } else {
-                return { path: blockPath, offset: -2 };
+                return { path: blockPath, offset: FAKE_RIGHT_BLOCK_CARD_OFFSET };
             }
         }
         if (isCardLeftByTargetAttr(cardTargetAttr)) {
