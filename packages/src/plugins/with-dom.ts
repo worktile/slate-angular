@@ -14,6 +14,7 @@ import {
     DOMSelection,
     DOMStaticRange,
     EDITOR_TO_ELEMENT,
+    ELEMENT_TO_NODE,
     hasShadowRoot,
     IS_CHROME,
     isDOMElement,
@@ -48,6 +49,21 @@ const customToDOMNode = (editor: Editor, node: Node): HTMLElement => {
 };
 DOMEditor.toDOMNode = customToDOMNode as unknown as (editor: DOMEditor, node: Node) => HTMLElement;
 
+const ELEMENT_SELECTION_OFFSET = -3;
+const ELEMENT_TO_CARET = new WeakMap<HTMLElement, Comment>();
+
+// A comment gives the element its own DOM position. It adds no text or layout
+// and normalizeDOMPoint skips it when resolving ordinary child boundaries.
+const getElementCaret = (element: HTMLElement): Comment => {
+    let caret = ELEMENT_TO_CARET.get(element);
+    if (!caret || caret.parentElement !== element) {
+        caret = element.ownerDocument.createComment('');
+        element.appendChild(caret);
+        ELEMENT_TO_CARET.set(element, caret);
+    }
+    return caret;
+};
+
 const toDOMPointForBlockCard = (editor: AngularEditor, point: Point): DOMPoint | undefined => {
     const [node] = Editor.node(editor, point.path);
     const [parentNode] = Editor.parent(editor, point.path);
@@ -68,6 +84,10 @@ const customToDOMPoint = (editor: AngularEditor, point: Point): DOMPoint => {
     const [node] = Editor.node(editor, point.path);
     const el = customToDOMNode(editor, node);
     let domPoint: DOMPoint | undefined;
+
+    if (point.offset === ELEMENT_SELECTION_OFFSET && Element.isElement(node) && !Editor.isVoid(editor, node)) {
+        return [getElementCaret(el), 0];
+    }
 
     const domPointForBlackCard = toDOMPointForBlockCard(editor, point);
     if (domPointForBlackCard) {
@@ -158,6 +178,14 @@ const customToSlatePoint = <T extends boolean>(
     }
 ): T extends true ? Point | null : Point => {
     const { exactMatch, suppressThrow } = options;
+    const host = domPoint[0].nodeType === DOMNode.COMMENT_NODE && domPoint[0].parentElement;
+    if (host && ELEMENT_TO_CARET.get(host) === domPoint[0] && DOMEditor.hasDOMNode(editor, host)) {
+        const element = ELEMENT_TO_NODE.get(host);
+        if (Element.isElement(element) && !Editor.isVoid(editor, element)) {
+            return { path: DOMEditor.findPath(editor, element), offset: ELEMENT_SELECTION_OFFSET };
+        }
+    }
+
     const [nearestNode, nearestOffset] = normalizeDOMPoint(domPoint);
     let parentNode = nearestNode.parentNode as DOMElement;
     let textNode: DOMElement | null = null;
@@ -250,7 +278,7 @@ DOMEditor.toSlatePoint = customToSlatePoint as unknown as <T extends boolean>(
 ) => T extends true ? BasePoint : BasePoint;
 
 const customToSlateRange = <T extends boolean>(
-    editor: CustomDOMEditor,
+    editor: AngularEditor,
     domRange: DOMRange | DOMStaticRange | DOMSelection,
     options?: {
         exactMatch?: boolean;
@@ -305,6 +333,18 @@ const customToSlateRange = <T extends boolean>(
     }
 
     let range: Range = { anchor: anchor as Point, focus: focus as Point };
+    // Only a collapsed range can select an element. Extend from its outer text boundary.
+    if (!isCollapsed && (anchor.offset === ELEMENT_SELECTION_OFFSET || focus.offset === ELEMENT_SELECTION_OFFSET)) {
+        // The caret follows the element's children, whereas -3 sorts before their text.
+        const backward = isDOMSelection(domRange) && domRange.getRangeAt(0).startContainer === focusNode;
+        if (anchor.offset === ELEMENT_SELECTION_OFFSET) {
+            range.anchor = Editor.point(editor, anchor.path, { edge: backward ? 'end' : 'start' });
+        }
+        if (focus.offset === ELEMENT_SELECTION_OFFSET) {
+            range.focus = Editor.point(editor, focus.path, { edge: backward ? 'start' : 'end' });
+        }
+    }
+
     // if the selection is a hanging range that ends in a void
     // and the DOM focus is an Element
     // (meaning that the selection ends before the element)
