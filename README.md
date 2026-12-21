@@ -366,6 +366,8 @@ editor.isSelectableElement = element => element.type === 'callout';
 
 Clicking the header selects the block. The body remains editable. Header inputs, textareas and selects keep their normal behavior. Whole-element selection is disabled by default.
 
+Copy and cut use the selected block's Slate fragment, including nested content. Header controls are excluded. Other applications can read the plain text.
+
 To select a block from code, call `AngularEditor.selectElement(editor, path)`. It returns `false` and preserves the current selection if the editor is read-only or the target is ineligible. Use `this.isElementSelected` in an element component or flavour to show a toolbar, or `AngularEditor.getSelectedElement(editor)` to read the selected `[element, path]`.
 
 ## Who is using slate-angular?

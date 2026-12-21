@@ -2,7 +2,7 @@ import { ComponentFixture, fakeAsync, flush, TestBed } from '@angular/core/testi
 import { By } from '@angular/platform-browser';
 import { AngularEditor, getClipboardFromHTMLText } from 'slate-angular';
 import { AdvancedEditableComponent, configureBasicEditableTestingModule, dispatchFakeEvent } from '../../testing';
-import { Editor, Range, Transforms } from 'slate';
+import { Editor, Element, Range, Transforms } from 'slate';
 import { withHistory } from 'slate-history';
 import { IS_ANDROID, IS_APPLE } from '../../utils/environment';
 
@@ -26,6 +26,14 @@ describe('Editable Component', () => {
         const host = AngularEditor.toDOMNode(editor, editor);
         return { editor, host };
     }
+
+    const dispatchClipboardEvent = (type: 'copy' | 'cut', target: EventTarget) => {
+        const clipboardData = new DataTransfer();
+        const event = new Event(type, { bubbles: true, cancelable: true }) as ClipboardEvent;
+        Object.defineProperty(event, 'clipboardData', { value: clipboardData });
+        target.dispatchEvent(event);
+        return { event, clipboardData };
+    };
 
     function startComposition() {
         const { editor, host } = renderText();
@@ -61,6 +69,125 @@ describe('Editable Component', () => {
         flush();
         expect(AngularEditor.isElementSelected(editor)).toBeFalse();
     }));
+
+    describe('whole-element clipboard', () => {
+        function selectBlock() {
+            component.value = [
+                { type: 'paragraph', children: [{ text: 'before' }] },
+                {
+                    type: 'block-quote',
+                    children: [
+                        { type: 'paragraph', children: [{ text: '<body>' }] },
+                        { type: 'paragraph', children: [{ text: 'more' }] }
+                    ]
+                }
+            ];
+            fixture.detectChanges();
+            flush();
+            const editor = component.editor;
+            const block = editor.children[1];
+            const header = document.createElement('div');
+            header.contentEditable = 'false';
+            header.textContent = 'Header controls';
+            AngularEditor.toDOMNode(editor, block).prepend(header);
+            editor.isSelectableElement = element => element === block;
+            expect(AngularEditor.selectElement(editor, [1])).toBeTrue();
+            flush();
+            return { editor, host: AngularEditor.toDOMNode(editor, editor), header };
+        }
+
+        it('copies the complete block without header controls and cuts it in one undo step', fakeAsync(() => {
+            const { editor, host } = selectBlock();
+            const history = withHistory(editor);
+            const { children } = editor;
+            const deleteCutData = spyOn(editor, 'deleteCutData').and.callThrough();
+            for (const type of ['copy', 'cut'] as const) {
+                const { event, clipboardData } = dispatchClipboardEvent(type, host);
+                flush();
+                expect(event.defaultPrevented).toBeTrue();
+                expect(clipboardData.getData('text/plain')).toBe('<body>\nmore');
+                const html = clipboardData.getData('text/html');
+                expect(html).not.toContain('Header controls');
+                expect(html).toContain('&lt;body&gt;');
+                expect(getClipboardFromHTMLText(html)?.elements).toEqual([children[1] as Element]);
+                expect(editor.children).toEqual(type === 'copy' ? children : [children[0]]);
+            }
+            expect(deleteCutData).toHaveBeenCalledTimes(1);
+            history.undo();
+            flush();
+            expect(editor.children).toEqual(children);
+        }));
+
+        it('uses the host fragment for both clipboard formats', fakeAsync(() => {
+            const { editor, host } = selectBlock();
+            const fragment: Element[] = [{ type: 'paragraph', children: [{ text: 'cleaned' }] }];
+            spyOn(editor, 'getFragment').and.returnValue(fragment);
+            const { clipboardData } = dispatchClipboardEvent('copy', host);
+            expect(clipboardData.getData('text/plain')).toBe('cleaned');
+            expect(getClipboardFromHTMLText(clipboardData.getData('text/html'))?.elements).toEqual(fragment);
+            flush();
+        }));
+
+        it('keeps the selected block when the host returns an empty fragment on cut', fakeAsync(() => {
+            const { editor, host } = selectBlock();
+            const { children } = editor;
+            spyOn(editor, 'getFragment').and.returnValue([]);
+            const { clipboardData } = dispatchClipboardEvent('cut', host);
+            flush();
+            expect(clipboardData.types.length).toBe(0);
+            expect(editor.children).toBe(children);
+        }));
+
+        it('keeps the block when a cut has only an asynchronous clipboard fallback', fakeAsync(() => {
+            const { editor, host } = selectBlock();
+            const { children } = editor;
+            const clipboard = jasmine.createSpyObj<Clipboard>('clipboard', ['writeText']);
+            clipboard.writeText.and.resolveTo();
+            spyOnProperty(navigator, 'clipboard', 'get').and.returnValue(clipboard);
+            host.dispatchEvent(new ClipboardEvent('cut', { bubbles: true, cancelable: true }));
+            flush();
+            const html = clipboard.writeText.calls.mostRecent().args[0];
+            expect(getClipboardFromHTMLText(html)?.elements).toEqual([children[1] as Element]);
+            expect(editor.children).toBe(children);
+        }));
+
+        it('does not delete a different selection made during serialization', fakeAsync(() => {
+            const { editor, host } = selectBlock();
+            const { children, setFragmentData } = editor;
+            editor.setFragmentData = (data, origin) => {
+                setFragmentData(data, origin);
+                Transforms.select(editor, Editor.range(editor, [0]));
+            };
+            const { clipboardData } = dispatchClipboardEvent('cut', host);
+            flush();
+            expect(clipboardData.getData('text/plain')).toBe('<body>\nmore');
+            expect(editor.children).toBe(children);
+        }));
+
+        it('respects copy and cut cancelled by a capturing listener', fakeAsync(() => {
+            const { editor, host } = selectBlock();
+            const { children } = editor;
+            for (const type of ['copy', 'cut'] as const) {
+                host.addEventListener(type, event => event.preventDefault(), { capture: true, once: true });
+                expect(dispatchClipboardEvent(type, host).clipboardData.types.length).toBe(0);
+            }
+            flush();
+            expect(editor.children).toBe(children);
+        }));
+
+        it('leaves copy and cut inside a header input to the browser', fakeAsync(() => {
+            const { editor, header } = selectBlock();
+            const input = header.appendChild(document.createElement('input'));
+            input.value = 'header';
+            input.focus();
+            input.select();
+            const { children } = editor;
+            expect(dispatchClipboardEvent('copy', input).event.defaultPrevented).toBeFalse();
+            expect(dispatchClipboardEvent('cut', input).event.defaultPrevented).toBeFalse();
+            flush();
+            expect(editor.children).toBe(children);
+        }));
+    });
 
     it('routes whole-element deletions through their normal commands', fakeAsync(() => {
         const { editor, host } = renderText();
@@ -853,14 +980,6 @@ describe('Editable Component', () => {
             fixture.detectChanges();
             flush();
             fixture.detectChanges();
-        };
-
-        const dispatchClipboardEvent = (type: 'copy' | 'cut', target: EventTarget) => {
-            const clipboardData = new DataTransfer();
-            const event = new Event(type, { bubbles: true, cancelable: true }) as ClipboardEvent;
-            Object.defineProperty(event, 'clipboardData', { value: clipboardData });
-            target.dispatchEvent(event);
-            return { event, clipboardData };
         };
 
         afterEach(() => {
