@@ -4,7 +4,7 @@ import {
     getCardTargetAttribute,
     isCardLeftByTargetAttr
 } from '../utils/block-card';
-import { BasePoint, BaseRange, Editor, Node, Point, Range, Element, NodeEntry, point } from 'slate';
+import { BasePoint, BaseRange, Editor, Node, Point, Range, Element, NodeEntry } from 'slate';
 import {
     DOMEditor,
     DOMElement,
@@ -14,6 +14,7 @@ import {
     DOMSelection,
     DOMStaticRange,
     EDITOR_TO_ELEMENT,
+    ELEMENT_TO_NODE,
     hasShadowRoot,
     IS_CHROME,
     isDOMElement,
@@ -48,6 +49,27 @@ const customToDOMNode = (editor: Editor, node: Node): HTMLElement => {
 };
 DOMEditor.toDOMNode = customToDOMNode as unknown as (editor: DOMEditor, node: Node) => HTMLElement;
 
+const ELEMENT_SELECTION_OFFSET = -3;
+const ELEMENT_TO_CARET = new WeakMap<HTMLElement, Comment>();
+
+// A comment gives the element a distinct position without adding text.
+const getElementCaret = (element: HTMLElement): Comment => {
+    let caret = ELEMENT_TO_CARET.get(element);
+    if (!caret) {
+        caret = element.ownerDocument.createComment('');
+        ELEMENT_TO_CARET.set(element, caret);
+    }
+    // A caret before a non-editable header can snap to the previous block.
+    let start = element.firstElementChild;
+    while (start?.getAttribute('contenteditable') === 'false') {
+        start = start.nextElementSibling;
+    }
+    if (caret.parentNode !== element || caret.nextSibling !== start) {
+        element.insertBefore(caret, start);
+    }
+    return caret;
+};
+
 const toDOMPointForBlockCard = (editor: AngularEditor, point: Point): DOMPoint | undefined => {
     const [node] = Editor.node(editor, point.path);
     const [parentNode] = Editor.parent(editor, point.path);
@@ -68,6 +90,10 @@ const customToDOMPoint = (editor: AngularEditor, point: Point): DOMPoint => {
     const [node] = Editor.node(editor, point.path);
     const el = customToDOMNode(editor, node);
     let domPoint: DOMPoint | undefined;
+
+    if (point.offset === ELEMENT_SELECTION_OFFSET && Element.isElement(node) && !Editor.isVoid(editor, node)) {
+        return [getElementCaret(el), 0];
+    }
 
     const domPointForBlackCard = toDOMPointForBlockCard(editor, point);
     if (domPointForBlackCard) {
@@ -158,6 +184,15 @@ const customToSlatePoint = <T extends boolean>(
     }
 ): T extends true ? Point | null : Point => {
     const { exactMatch, suppressThrow } = options;
+    const host = domPoint[0].nodeType === DOMNode.COMMENT_NODE && domPoint[0].parentElement;
+    if (host && ELEMENT_TO_CARET.get(host) === domPoint[0] && DOMEditor.hasDOMNode(editor, host)) {
+        const element = ELEMENT_TO_NODE.get(host);
+        if (Element.isElement(element) && !Editor.isVoid(editor, element)) {
+            const path = DOMEditor.findPath(editor, element);
+            return options.isCollapsed === false ? Editor.start(editor, path) : { path, offset: ELEMENT_SELECTION_OFFSET };
+        }
+    }
+
     const [nearestNode, nearestOffset] = normalizeDOMPoint(domPoint);
     let parentNode = nearestNode.parentNode as DOMElement;
     let textNode: DOMElement | null = null;

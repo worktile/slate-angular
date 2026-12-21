@@ -1,7 +1,7 @@
 import { TestBed, ComponentFixture, tick, fakeAsync, flush } from '@angular/core/testing';
 import { AngularEditor } from './angular-editor';
 import { BasicEditableComponent, configureBasicEditableTestingModule } from '../testing';
-import { Transforms, Element } from 'slate';
+import { Editor, Transforms, Element } from 'slate';
 import { createEmptyDocument } from 'slate-angular/testing/create-document';
 
 describe('AngularEditor', () => {
@@ -20,6 +20,125 @@ describe('AngularEditor', () => {
 
     afterEach(() => {
         fixture.destroy();
+    });
+
+    describe('whole-element points', () => {
+        const options = { exactMatch: false, suppressThrow: false };
+        const elementRange = (path: number[]) => Editor.range(component.editor, { path, offset: -3 });
+
+        function selectElement(path: number[]) {
+            const { editor } = component;
+            Transforms.select(editor, elementRange(path));
+            return AngularEditor.toDOMRange(editor, editor.selection!);
+        }
+
+        beforeEach(() => {
+            component.editableComponent.writeValue([
+                { type: 'paragraph', children: [{ text: 'before' }] },
+                { type: 'block-quote', children: [{ type: 'paragraph', children: [{ text: 'body' }] }] },
+                { type: 'paragraph', children: [{ text: 'after' }] }
+            ]);
+        });
+
+        afterEach(() => window.getSelection()?.removeAllRanges());
+
+        it('keeps each caret inside its element and resolves saved ranges independently', fakeAsync(() => {
+            const { editor } = component;
+            const block = AngularEditor.toDOMNode(editor, editor.children[1]);
+            const childElement = AngularEditor.toDOMNode(editor, Editor.node(editor, [1, 0])[0]);
+            const child = selectElement([1, 0]);
+            const parent = selectElement([1]);
+            expect(child.startContainer).toBe(childElement.firstChild!);
+            expect(parent.startContainer).toBe(block.firstChild!);
+            expect(parent.collapsed).toBeTrue();
+            expect(selectElement([1]).startContainer).toBe(parent.startContainer);
+            expect(block.firstElementChild).toBe(childElement);
+            expect(block.textContent).toBe('body');
+
+            Transforms.deselect(editor);
+            expect(AngularEditor.toSlateRange(editor, child, options)).toEqual(elementRange([1, 0]));
+            expect(AngularEditor.toSlateRange(editor, parent, options)).toEqual(elementRange([1]));
+            flush();
+        }));
+
+        it('places the caret at the start of the body after a non-editable header', fakeAsync(() => {
+            const { editor } = component;
+            const block = AngularEditor.toDOMNode(editor, editor.children[1]);
+            const body = block.firstElementChild;
+            const header = document.createElement('div');
+            header.contentEditable = 'false';
+            block.prepend(header);
+
+            const range = selectElement([1]);
+            expect(range.startContainer).toBe(header.nextSibling!);
+            expect(range.startContainer.nextSibling).toBe(body);
+            flush();
+        }));
+
+        it('keeps ordinary element and editor boundaries on text', fakeAsync(() => {
+            const { editor } = component;
+            selectElement([1]);
+            const contents = document.createRange();
+            contents.selectNodeContents(AngularEditor.toDOMNode(editor, editor.children[1]));
+            expect(AngularEditor.toSlateRange(editor, contents, options)).toEqual(Editor.range(editor, [1]));
+            contents.selectNodeContents(AngularEditor.toDOMNode(editor, editor));
+            expect(AngularEditor.toSlateRange(editor, contents, options)).toEqual(Editor.range(editor, []));
+            flush();
+        }));
+
+        it('resolves the current path after inserting a sibling before the element', fakeAsync(() => {
+            const { editor } = component;
+            const range = selectElement([1]);
+            Transforms.insertNodes(editor, { type: 'paragraph', children: [{ text: 'new' }] }, { at: [0] });
+            flush();
+            expect(AngularEditor.toSlateRange(editor, range, options)).toEqual(elementRange([2]));
+        }));
+
+        it('ignores a detached caret after another element takes its path', fakeAsync(() => {
+            const { editor } = component;
+            const caret = AngularEditor.toDOMPoint(editor, elementRange([1]).anchor);
+            Transforms.removeNodes(editor, { at: [1] });
+            flush();
+            expect(AngularEditor.toSlatePoint(editor, caret, { exactMatch: false, suppressThrow: true })).toBeNull();
+        }));
+
+        it('extends from the same text start when the focus crosses the selected element', fakeAsync(() => {
+            const { editor } = component;
+            const range = selectElement([1]);
+            const selection = window.getSelection()!;
+            selection.collapse(range.startContainer, range.startOffset);
+            expect(AngularEditor.toSlateRange(editor, selection, options)).toEqual(elementRange([1]));
+
+            const anchor = Editor.start(editor, [1]);
+            const after = Editor.end(editor, [2]);
+            const before = Editor.start(editor, [0]);
+            const inside = { path: [1, 0, 0], offset: 2 };
+            for (const focus of [after, before, inside]) {
+                selection.setBaseAndExtent(range.startContainer, range.startOffset, ...AngularEditor.toDOMPoint(editor, focus));
+                expect(AngularEditor.toSlateRange(editor, selection, options)).toEqual({ anchor, focus });
+                const forward = focus === before ? { anchor: before, focus: anchor } : { anchor, focus };
+                expect(AngularEditor.toSlateRange(editor, selection.getRangeAt(0), options)).toEqual(forward);
+            }
+            flush();
+        }));
+
+        it('leaves a native Shift selection anchored at the start when dragging backwards', fakeAsync(() => {
+            const { editor } = component;
+            const root = AngularEditor.toDOMNode(editor, editor);
+            selectElement([1]);
+            flush();
+            const anchor = Editor.start(editor, [1]);
+            root.dispatchEvent(new MouseEvent('mousedown', { shiftKey: true }));
+            for (const focus of [Editor.end(editor, [2]), Editor.start(editor, [0])]) {
+                window
+                    .getSelection()!
+                    .setBaseAndExtent(...AngularEditor.toDOMPoint(editor, anchor), ...AngularEditor.toDOMPoint(editor, focus));
+                document.dispatchEvent(new Event('selectionchange'));
+                flush();
+                expect(editor.selection).toEqual({ anchor, focus });
+            }
+            document.dispatchEvent(new MouseEvent('mouseup'));
+        }));
     });
 
     it('should fixed cursor after zero width char when text node is empty', () => {
