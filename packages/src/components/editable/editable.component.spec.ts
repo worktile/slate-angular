@@ -3,7 +3,8 @@ import { By } from '@angular/platform-browser';
 import { AngularEditor, getClipboardFromHTMLText } from 'slate-angular';
 import { AdvancedEditableComponent, configureBasicEditableTestingModule, dispatchFakeEvent } from '../../testing';
 import { Editor, Range, Transforms } from 'slate';
-import { IS_ANDROID } from '../../utils/environment';
+import { withHistory } from 'slate-history';
+import { IS_ANDROID, IS_APPLE } from '../../utils/environment';
 
 describe('Editable Component', () => {
     let component: AdvancedEditableComponent;
@@ -43,6 +44,64 @@ describe('Editable Component', () => {
         }
         return event;
     }
+
+    it('deletes a whole element only once for an entire line and skips composition cleanup', fakeAsync(() => {
+        component.value = ['before', 'body', 'after'].map(text => ({ type: 'paragraph', children: [{ text }] }));
+        fixture.detectChanges();
+        flush();
+        const { editor } = component;
+        const host = AngularEditor.toDOMNode(editor, editor);
+        Transforms.select(editor, { path: [1], offset: -3 });
+        flush();
+        const { children } = editor;
+        host.dispatchEvent(safariInput('beforeinput', 'deleteByComposition'));
+        host.dispatchEvent(new InputEvent('beforeinput', { inputType: 'deleteContentBackward', isComposing: true, bubbles: true }));
+        expect(editor.children).toBe(children);
+        host.dispatchEvent(safariInput('beforeinput', 'deleteEntireSoftLine'));
+        flush();
+        expect(editor.children).toEqual([children[0], children[2]]);
+    }));
+
+    it('does not delete a different element selected by a beforeInput handler', fakeAsync(() => {
+        component.value = ['first', 'second'].map(text => ({ type: 'paragraph', children: [{ text }] }));
+        fixture.detectChanges();
+        flush();
+        const { editor } = component;
+        const host = AngularEditor.toDOMNode(editor, editor);
+        const { children } = editor;
+        component.editableComponent.beforeInput = () => Transforms.select(editor, { path: [1], offset: -3 });
+        Transforms.select(editor, Editor.start(editor, [0]));
+        host.dispatchEvent(safariInput('beforeinput', 'deleteContentForward'));
+        flush();
+        expect(editor.children).toBe(children);
+        expect(AngularEditor.getSelectedElement(editor)?.[1]).toEqual([1]);
+    }));
+
+    it('does not transfer a whole-element selection to a replacement at the same path', fakeAsync(() => {
+        const { editor } = renderText();
+        Transforms.select(editor, { path: [0], offset: -3 });
+        flush();
+        component.editableComponent.writeValue([{ type: 'paragraph', children: [{ text: 'replacement' }] }]);
+        expect(editor.selection).toBeNull();
+        Editor.deleteBackward(editor);
+        flush();
+        expect(Editor.string(editor, [])).toBe('replacement');
+    }));
+
+    it('allows keyboard undo after deleting the only element', fakeAsync(() => {
+        const { editor, host } = renderText();
+        withHistory(editor);
+        const { children } = editor;
+        Transforms.select(editor, { path: [0], offset: -3 });
+        Editor.deleteForward(editor);
+        flush();
+        expect(editor.children).toEqual([]);
+        const undo = new KeyboardEvent('keydown', { key: 'z', metaKey: IS_APPLE, ctrlKey: !IS_APPLE, bubbles: true, cancelable: true });
+        host.dispatchEvent(undo);
+        flush();
+        expect(undo.defaultPrevented).toBeTrue();
+        expect(editor.children).toEqual(children);
+    }));
 
     it('should discard interrupted composition and resume typing at the next click', fakeAsync(() => {
         component.decorate = ([, path]) =>

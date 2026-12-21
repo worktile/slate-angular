@@ -12,6 +12,7 @@ import {
     VIRTUAL_SCROLL_DEFAULT_BLOCK_HEIGHT
 } from '../utils';
 import { getClipboardData, setClipboardData } from '../utils/clipboard/clipboard';
+import { withElementSelection } from './with-element-selection';
 import { AngularEditor } from './angular-editor';
 import { Key, NODE_TO_KEY, withDOM } from 'slate-dom';
 import { getPlainText, isDOMText } from '../utils/dom';
@@ -21,6 +22,7 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
     let { apply } = e;
 
     e = withDOM(e, clipboardFormatKey);
+    e = withElementSelection(e);
 
     e.setFragmentData = (dataTransfer?: Pick<DataTransfer, 'getData' | 'setData'>, originEvent?: OriginEvent) => {
         const { selection } = e;
