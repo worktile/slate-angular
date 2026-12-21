@@ -1629,8 +1629,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
                     case 'deleteEntireSoftLine': {
                         Editor.deleteBackward(editor, { unit: 'line' });
-                        // Backward deletion already removed the whole element.
-                        if (!selectedPath) Editor.deleteForward(editor, { unit: 'line' });
+                        Editor.deleteForward(editor, { unit: 'line' });
                         break;
                     }
 

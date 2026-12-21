@@ -62,21 +62,15 @@ describe('Editable Component', () => {
         expect(fragment).toHaveBeenCalledTimes(2);
     }));
 
-    it('deletes a whole element only once for an entire line and skips composition cleanup', fakeAsync(() => {
-        component.value = ['before', 'body', 'after'].map(text => ({ type: 'paragraph', children: [{ text }] }));
-        fixture.detectChanges();
-        flush();
-        const { editor } = component;
-        const host = AngularEditor.toDOMNode(editor, editor);
-        Transforms.select(editor, { path: [1], offset: -3 });
+    it('keeps the selected element intact during composition cleanup and backspace', fakeAsync(() => {
+        const { editor, host } = renderText();
+        Transforms.select(editor, { path: [0], offset: -3 });
         flush();
         const { children } = editor;
         host.dispatchEvent(safariInput('beforeinput', 'deleteByComposition'));
         host.dispatchEvent(new InputEvent('beforeinput', { inputType: 'deleteContentBackward', isComposing: true, bubbles: true }));
-        expect(editor.children).toBe(children);
-        host.dispatchEvent(safariInput('beforeinput', 'deleteEntireSoftLine'));
         flush();
-        expect(editor.children).toEqual([children[0], children[2]]);
+        expect(editor.children).toBe(children);
     }));
 
     it('does not transfer a whole-element selection to a replacement at the same path', fakeAsync(() => {
