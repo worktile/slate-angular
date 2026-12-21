@@ -70,7 +70,7 @@ describe('Editable Component', () => {
         expect(AngularEditor.isElementSelected(editor)).toBeFalse();
     }));
 
-    describe('whole-element clipboard', () => {
+    describe('whole-element copy, cut and drag', () => {
         function selectBlock() {
             component.value = [
                 { type: 'paragraph', children: [{ text: 'before' }] },
@@ -175,6 +175,25 @@ describe('Editable Component', () => {
             expect(editor.children).toBe(children);
         }));
 
+        it('keeps the block when text from its header input is dropped into another paragraph', fakeAsync(() => {
+            const { editor, host, header } = selectBlock();
+            const block = editor.children[1];
+            const input = header.appendChild(document.createElement('input'));
+            input.value = 'notes';
+            input.focus();
+            input.select();
+
+            const dataTransfer = new DataTransfer();
+            dataTransfer.setData('text/plain', input.value);
+            input.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer }));
+            spyOn(AngularEditor, 'findEventRange').and.returnValue(Editor.range(editor, Editor.end(editor, [0])));
+            host.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
+            flush();
+
+            expect(Editor.string(editor, [0])).toBe('beforenotes');
+            expect(editor.children[1]).toBe(block);
+        }));
+
         it('leaves copy and cut inside a header input to the browser', fakeAsync(() => {
             const { editor, header } = selectBlock();
             const input = header.appendChild(document.createElement('input'));
@@ -188,6 +207,21 @@ describe('Editable Component', () => {
             expect(editor.children).toBe(children);
         }));
     });
+
+    it('moves selected text when dropped elsewhere in the editor', fakeAsync(() => {
+        spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({} as Clipboard);
+        const { editor, host } = renderText();
+        Transforms.select(editor, { anchor: Editor.start(editor, [0]), focus: { path: [0, 0], offset: 5 } });
+        flush();
+
+        const dataTransfer = new DataTransfer();
+        host.querySelector('[data-slate-string]')!.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer }));
+        spyOn(AngularEditor, 'findEventRange').and.returnValue(Editor.range(editor, Editor.end(editor, [0])));
+        host.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
+        flush();
+
+        expect(Editor.string(editor, [0])).toBe(' worldhello');
+    }));
 
     it('routes whole-element deletions through their normal commands', fakeAsync(() => {
         const { editor, host } = renderText();

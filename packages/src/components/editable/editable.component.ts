@@ -2014,7 +2014,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             Transforms.select(editor, range);
 
             if (this.isDraggingInternally) {
-                if (draggedRange) {
+                // A header control can start a native drag while the whole block is still selected.
+                if (draggedRange && !getElementSelectionPath(draggedRange)) {
                     Transforms.delete(editor, {
                         at: draggedRange
                     });
