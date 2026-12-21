@@ -164,6 +164,17 @@ describe('Editable Component', () => {
             expect(editor.children).toBe(children);
         }));
 
+        it('respects copy and cut cancelled by a capturing listener', fakeAsync(() => {
+            const { editor, host } = selectBlock();
+            const { children } = editor;
+            for (const type of ['copy', 'cut'] as const) {
+                host.addEventListener(type, event => event.preventDefault(), { capture: true, once: true });
+                expect(dispatchClipboardEvent(type, host).clipboardData.types.length).toBe(0);
+            }
+            flush();
+            expect(editor.children).toBe(children);
+        }));
+
         it('leaves copy and cut inside a header input to the browser', fakeAsync(() => {
             const { editor, header } = selectBlock();
             const input = header.appendChild(document.createElement('input'));

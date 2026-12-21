@@ -1916,7 +1916,10 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
     private onDOMCopy(event: ClipboardEvent) {
         // Header inputs have their own selection even while Slate still selects the block.
-        if (getElementSelectionPath(this.editor.selection) && !AngularEditor.hasEditableTarget(this.editor, event.target)) {
+        if (
+            getElementSelectionPath(this.editor.selection) &&
+            (event.defaultPrevented || !AngularEditor.hasEditableTarget(this.editor, event.target))
+        ) {
             return;
         }
 
@@ -1947,6 +1950,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMCut(event: ClipboardEvent) {
+        if (event.defaultPrevented && getElementSelectionPath(this.editor.selection)) return;
+
         if (!this.readonly && AngularEditor.hasEditableTarget(this.editor, event.target) && !this.isDOMEventHandled(event, this.cut)) {
             event.preventDefault();
             const element = AngularEditor.getSelectedElement(this.editor)?.[0];
