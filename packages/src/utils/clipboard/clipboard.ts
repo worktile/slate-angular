@@ -19,9 +19,11 @@ export const getClipboardFromHTMLText = (html: string): ClipboardData | null => 
             const decoded = decodeURIComponent(window.atob(fragmentAttribute));
             const result = JSON.parse(decoded);
             if (result && Array.isArray(result) && result.length > 0) {
-                return {
-                    elements: result
-                };
+                const data: ClipboardData = { elements: result };
+                if (/<div\b[^<>]*\sdata-slate-angular-whole-element="true"/.test(html)) {
+                    data.isWholeElement = true;
+                }
+                return data;
             }
         } catch (error) {
             console.error(error);
@@ -99,15 +101,15 @@ export const fallbackCopyText = async (text: string): Promise<void> => {
         textArea.style.left = '-999999px';
         textArea.style.top = '-999999px';
         textArea.style.opacity = '0';
-        
+
         document.body.appendChild(textArea);
         textArea.focus();
         textArea.select();
-        
+
         try {
             const successful = document.execCommand('copy');
             document.body.removeChild(textArea);
-            
+
             if (successful) {
                 resolve();
             } else {

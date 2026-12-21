@@ -368,6 +368,8 @@ Clicking the header selects the block. The body remains editable. Header inputs,
 
 Copy and cut use the selected block's Slate fragment, including nested content. Header controls are excluded. Other applications can read the plain text.
 
+Pasting a whole block in the middle of a paragraph splits the paragraph around it. An empty paragraph is replaced. Copying a text selection inside the block keeps the usual paste behavior.
+
 To select a block from code, call `AngularEditor.selectElement(editor, path)`. It returns `false` and preserves the current selection if the editor is read-only or the target is ineligible. Use `this.isElementSelected` in an element component or flavour to show a toolbar, or `AngularEditor.getSelectedElement(editor)` to read the selected `[element, path]`.
 
 ## Who is using slate-angular?

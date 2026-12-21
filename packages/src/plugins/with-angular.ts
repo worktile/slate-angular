@@ -172,7 +172,12 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
          */
         const clipboardData = contextClipboardData || (await getClipboardData(data));
         if (clipboardData && clipboardData.elements) {
-            e.insertFragment(clipboardData.elements);
+            const { elements, isWholeElement } = clipboardData;
+            if (isWholeElement && shouldInsertAsBlock(e, elements)) {
+                e.insertNodes(elements);
+            } else {
+                e.insertFragment(elements);
+            }
             return true;
         }
         return false;
@@ -301,6 +306,7 @@ function setElementClipboardData(editor: Editor, dataTransfer?: Pick<DataTransfe
     const text = getPlainTextFromFragment(editor, elements);
     const wrapper = document.createElement('div');
     const content = wrapper.appendChild(document.createElement('div'));
+    content.setAttribute('data-slate-angular-whole-element', 'true');
     content.style.whiteSpace = 'pre-wrap';
     content.textContent = text;
 
@@ -310,6 +316,21 @@ function setElementClipboardData(editor: Editor, dataTransfer?: Pick<DataTransfe
     } else {
         setClipboardData({ elements, text }, wrapper, content);
     }
+}
+
+function shouldInsertAsBlock(editor: Editor, elements: Element[]): boolean {
+    if (elements.length !== 1 || !Element.isElement(elements[0]) || editor.isInline(elements[0])) return false;
+    const { selection } = editor;
+    if (!selection) return true;
+
+    // insertFragment replaces empty or fully selected paragraphs, but unwraps the block when merging with text.
+    const [start, end] = Range.edges(Editor.unhangRange(editor, selection));
+    if (Editor.void(editor, { at: end })) return false;
+    const match = (node: Node) => Element.isElement(node) && Editor.isBlock(editor, node);
+    const first = Editor.above(editor, { at: start, match });
+    const last = Range.isCollapsed(selection) ? first : Editor.above(editor, { at: end, match });
+    if (!first || !last) return false;
+    return !Editor.isStart(editor, start, first[1]) || !Editor.isEnd(editor, end, last[1]);
 }
 
 const getMatches = (editor: AngularEditor, path: Path): [Path, Key][] => {

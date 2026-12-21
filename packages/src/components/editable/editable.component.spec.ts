@@ -70,10 +70,12 @@ describe('Editable Component', () => {
         expect(AngularEditor.isElementSelected(editor)).toBeFalse();
     }));
 
-    describe('whole-element copy, cut and drag', () => {
-        function selectBlock() {
+    describe('whole-element clipboard and drag', () => {
+        const paragraph = (text: string): Element => ({ type: 'paragraph', children: [{ text }] });
+
+        function selectBlock(text = 'before') {
             component.value = [
-                { type: 'paragraph', children: [{ text: 'before' }] },
+                paragraph(text),
                 {
                     type: 'block-quote',
                     children: [
@@ -116,6 +118,80 @@ describe('Editable Component', () => {
             history.undo();
             flush();
             expect(editor.children).toEqual(children);
+        }));
+
+        for (const offset of [0, 3, 6]) {
+            it(`pastes the whole block at offset ${offset} without merging its children into the paragraph`, fakeAsync(() => {
+                const { editor, host } = selectBlock();
+                const history = withHistory(editor);
+                const { children } = editor;
+                const block = children[1];
+                const { clipboardData } = dispatchClipboardEvent('copy', host);
+                Transforms.select(editor, { path: [0, 0], offset });
+                editor.insertData(clipboardData);
+                flush();
+
+                const left = offset ? [paragraph('before'.slice(0, offset))] : [];
+                const right = offset < 6 ? [paragraph('before'.slice(offset))] : [];
+                expect(editor.children).toEqual([...left, block, ...right, block]);
+                expect(editor.selection).toEqual(Editor.range(editor, Editor.end(editor, [left.length])));
+                history.undo();
+                flush();
+                expect(editor.children).toEqual(children);
+            }));
+        }
+
+        it('replaces an empty paragraph or a fully selected paragraph without leaving an extra line', fakeAsync(() => {
+            const { editor, host } = selectBlock('');
+            const block = editor.children[1];
+            const { clipboardData } = dispatchClipboardEvent('copy', host);
+            Transforms.select(editor, Editor.start(editor, [0]));
+            editor.insertData(clipboardData);
+            flush();
+            expect(editor.children).toEqual([block, block]);
+
+            Transforms.select(editor, Editor.range(editor, [0, 0]));
+            editor.insertData(clipboardData);
+            flush();
+            expect((editor.children[0] as Element).children).toEqual([block, paragraph('more')]);
+        }));
+
+        it('preserves a cut block when replacing part of a paragraph', fakeAsync(() => {
+            const { editor, host } = selectBlock();
+            const block = editor.children[1];
+            const { clipboardData } = dispatchClipboardEvent('cut', host);
+            flush();
+            Transforms.select(editor, { anchor: { path: [0, 0], offset: 4 }, focus: { path: [0, 0], offset: 2 } });
+            editor.insertData(clipboardData);
+            flush();
+            expect(editor.children).toEqual([paragraph('be'), block, paragraph('re')]);
+        }));
+
+        it('can paste the only block back into an empty editor after cutting it', fakeAsync(() => {
+            const { editor, host } = renderText();
+            const { children } = editor;
+            editor.isSelectableElement = () => true;
+            AngularEditor.selectElement(editor, [0]);
+            flush();
+            const { clipboardData } = dispatchClipboardEvent('cut', host);
+            flush();
+            expect(editor.children).toEqual([]);
+            editor.insertData(clipboardData);
+            flush();
+            expect(editor.children).toEqual(children);
+        }));
+
+        it('still merges text copied from inside the same block into the target paragraph', fakeAsync(() => {
+            spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({} as Clipboard);
+            const { editor, host } = selectBlock();
+            const block = editor.children[1];
+            Transforms.select(editor, { anchor: { path: [1, 0, 0], offset: 1 }, focus: { path: [1, 0, 0], offset: 5 } });
+            flush();
+            const { clipboardData } = dispatchClipboardEvent('copy', host);
+            Transforms.select(editor, { path: [0, 0], offset: 3 });
+            editor.insertData(clipboardData);
+            flush();
+            expect(editor.children).toEqual([paragraph('befbodyore'), block]);
         }));
 
         it('uses the host fragment for both clipboard formats', fakeAsync(() => {

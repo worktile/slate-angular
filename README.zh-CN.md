@@ -364,6 +364,8 @@ editor.isSelectableElement = element => element.type === 'callout';
 
 整块复制和剪切会保留元素及其嵌套内容，不包含标题区控件。其他应用可以读取纯文本。
 
+在段落中间粘贴整块时，编辑器会在光标处拆分段落，将完整的块插在两段之间。在空段落粘贴会直接替换空段落。只选中块内文字复制时，粘贴行为保持不变。
+
 调用 `AngularEditor.selectElement(editor, path)` 也可以选中元素。编辑器只读或目标不符合条件时，方法返回 `false` 并保留原选区。元素组件和 flavour 可用 `this.isElementSelected` 控制工具栏的显示。插件可调用 `AngularEditor.getSelectedElement(editor)` 获取选中的 `[element, path]`。
 
 ## 谁在使用 slate-angular?
