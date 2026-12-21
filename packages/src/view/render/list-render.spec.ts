@@ -7,7 +7,7 @@ import {
     configureBasicEditableTestingModule
 } from '../../testing';
 import { Editor, Transforms, Node, Element } from 'slate';
-import { AngularEditor } from 'slate-angular';
+import { AngularEditor, BaseElementFlavour, ELEMENT_TO_COMPONENT } from 'slate-angular';
 
 describe('list-render', () => {
     describe('move nodes', () => {
@@ -90,6 +90,59 @@ describe('list-render', () => {
             fixture = TestBed.createComponent(EditableWithOutletComponent);
             component = fixture.componentInstance;
             editor = component.editor;
+        }));
+
+        it('exposes a whole-element selection only to its target across component and flavour boundaries', fakeAsync(() => {
+            component.value = [
+                { type: 'block-quote', children: component.value },
+                { type: 'paragraph', children: [{ text: 'sibling' }] }
+            ] as Element[];
+            fixture.detectChanges();
+            flush();
+            const wrapper = ELEMENT_TO_COMPONENT.get(editor.children[0]) as BaseElementFlavour;
+            const block = ELEMENT_TO_COMPONENT.get(wrapper.children[0]) as TestElementWithOutletComponent;
+            const paragraph = ELEMENT_TO_COMPONENT.get(block.children[0]) as BaseElementFlavour;
+            const sibling = ELEMENT_TO_COMPONENT.get(editor.children[1]) as BaseElementFlavour;
+            const rerender = spyOn(sibling, 'rerender');
+
+            Transforms.select(editor, { path: [0, 0], offset: -3 });
+            flush();
+            expect(wrapper.selection).toBeNull();
+            expect(wrapper.isElementSelected).toBeFalse();
+            expect(block.isElementSelected).toBeTrue();
+            expect(block.childrenContext.selection).toBeNull();
+            expect(paragraph.selection).toBeNull();
+
+            Transforms.select(editor, { path: [0, 0, 0], offset: -3 });
+            flush();
+            expect(block.selection).toBeNull();
+            expect(block.isElementSelected).toBeFalse();
+            expect(paragraph.isElementSelected).toBeTrue();
+
+            Transforms.deselect(editor);
+            flush();
+            expect(paragraph.selection).toBeNull();
+            expect(paragraph.isElementSelected).toBeFalse();
+
+            Transforms.select(editor, Editor.start(editor, [0]));
+            flush();
+            expect(block.isCollapsed).toBeTrue();
+            expect(block.isElementSelected).toBeFalse();
+            expect(paragraph.isCollapsed).toBeTrue();
+            expect(paragraph.isElementSelected).toBeFalse();
+            expect(rerender).not.toHaveBeenCalled();
+        }));
+
+        it('keeps inherited text decorations in the body of a selected element', fakeAsync(() => {
+            fixture.detectChanges();
+            flush();
+            const decoration = Editor.range(editor, [0, 0]);
+            component.editableComponent.decorate = ([, path]) => (path.length === 0 ? [decoration] : []);
+            Transforms.select(editor, { path: [0], offset: -3 });
+            flush();
+            const paragraph = ELEMENT_TO_COMPONENT.get(Node.get(editor, [0, 0])) as BaseElementFlavour;
+            expect(paragraph.selection).toBeNull();
+            expect(paragraph.decorations).toEqual([decoration]);
         }));
 
         it('should render at correct position', fakeAsync(() => {

@@ -2,6 +2,7 @@ import { Editor, Node, Path, Transforms, Element } from 'slate';
 import { Injector } from '@angular/core';
 import { SlateError } from '../types/error';
 import { FAKE_LEFT_BLOCK_CARD_OFFSET, FAKE_RIGHT_BLOCK_CARD_OFFSET } from '../utils/block-card';
+import { getSelectedElement } from '../utils/element-selection';
 import { CustomDOMEditor } from './with-dom';
 import { DOMEditor, EDITOR_TO_ELEMENT, IS_FOCUSED } from 'slate-dom';
 import { ClipboardData } from '../types/clipboard';
@@ -59,6 +60,14 @@ export const AngularEditor = {
 
     isLeafBlock(editor: AngularEditor, node: Node): boolean {
         return Element.isElement(node) && !editor.isInline(node) && Editor.hasInlines(editor, node);
+    },
+
+    /** Return the whole selected element, or null for text selections and block card cursors. */
+    getSelectedElement,
+
+    /** Whether the editor has a whole-element selection at any path. */
+    isElementSelected(editor: Editor): boolean {
+        return getSelectedElement(editor) !== null;
     },
 
     /**

@@ -24,6 +24,7 @@ import {
     NODE_TO_PARENT,
     normalizeDOMPoint
 } from 'slate-dom';
+import { ELEMENT_SELECTION_OFFSET } from '../utils/element-selection';
 import { AngularEditor } from './angular-editor';
 
 export interface CustomDOMEditor extends DOMEditor {
@@ -49,7 +50,6 @@ const customToDOMNode = (editor: Editor, node: Node): HTMLElement => {
 };
 DOMEditor.toDOMNode = customToDOMNode as unknown as (editor: DOMEditor, node: Node) => HTMLElement;
 
-const ELEMENT_SELECTION_OFFSET = -3;
 const ELEMENT_TO_CARET = new WeakMap<HTMLElement, Comment>();
 
 // A comment gives the element a distinct position without adding text.

@@ -66,6 +66,7 @@ import {
     measureHeightByIndics,
     roundTo
 } from '../../utils';
+import { getElementSelectionPath } from '../../utils/element-selection';
 import { HAS_BEFORE_INPUT_SUPPORT, IS_ANDROID, IS_CHROME, IS_FIREFOX, IS_SAFARI } from '../../utils/environment';
 import Hotkeys from '../../utils/hotkeys';
 import { restoreDom } from '../../utils/restore-dom';
@@ -929,8 +930,13 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
     calculateVirtualScrollSelection(selection: Selection) {
         if (selection) {
-            const isBlockCardCursor = AngularEditor.isBlockCardLeftCursor(this.editor) || AngularEditor.isBlockCardRightCursor(this.editor);
             const indics = this.inViewportIndics;
+            const selectedPath = getElementSelectionPath(selection);
+            if (selectedPath) {
+                EDITOR_TO_VIRTUAL_SCROLL_SELECTION.set(this.editor, null);
+                return indics.includes(selectedPath[0]) ? selection : null;
+            }
+            const isBlockCardCursor = AngularEditor.isBlockCardLeftCursor(this.editor) || AngularEditor.isBlockCardRightCursor(this.editor);
             if (indics.length > 0) {
                 const currentVisibleRange: Range = {
                     anchor: Editor.start(this.editor, [indics[0]]),
