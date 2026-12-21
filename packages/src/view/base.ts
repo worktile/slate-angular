@@ -13,11 +13,12 @@ import {
 import { Descendant, Element, Range, Text } from 'slate';
 import { SlateChildrenOutlet } from '../components/children/children-outlet.component';
 import { AngularEditor } from '../plugins/angular-editor';
+import { getElementSelectionPath } from '../utils/element-selection';
 import { ELEMENT_TO_COMPONENT } from '../utils/weak-maps';
 import { SlateChildrenContext, SlateElementContext, SlateLeafContext, SlateTextContext, SlateViewContext } from './context';
 import { hasAfterContextChange, hasBeforeContextChange } from './view-interface';
 import { LeavesRender } from './render/leaves-render';
-import { ListRender, addAfterViewInitQueue } from './render/list-render';
+import { addAfterViewInitQueue, createChildrenContext, ListRender } from './render/list-render';
 import { ELEMENT_TO_NODE, NODE_TO_ELEMENT } from 'slate-dom';
 import { getContentHeight } from '../utils/dom';
 import { SlateStringRender } from '../components/string/string-render';
@@ -111,6 +112,10 @@ export class BaseElementComponent<T extends Element = Element, K extends Angular
         return this._context && this._context.element.children;
     }
 
+    get isElementSelected(): boolean {
+        return getElementSelectionPath(this.selection) !== null;
+    }
+
     get isCollapsed() {
         return this.selection && Range.isCollapsed(this.selection);
     }
@@ -193,13 +198,7 @@ export class BaseElementComponent<T extends Element = Element, K extends Angular
     }
 
     getChildrenContext(): SlateChildrenContext {
-        return {
-            parent: this._context.element,
-            selection: this._context.selection,
-            decorations: this._context.decorations,
-            decorate: this._context.decorate,
-            readonly: this._context.readonly
-        };
+        return createChildrenContext(this._context);
     }
 
     calcHeight(): number {

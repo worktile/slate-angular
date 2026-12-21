@@ -2,6 +2,7 @@ import { TestBed, ComponentFixture, tick, fakeAsync, flush } from '@angular/core
 import { AngularEditor } from './angular-editor';
 import { BasicEditableComponent, configureBasicEditableTestingModule } from '../testing';
 import { Editor, Transforms, Element } from 'slate';
+import { EDITOR_TO_VIRTUAL_SCROLL_SELECTION } from '../utils/weak-maps';
 import { createEmptyDocument } from 'slate-angular/testing/create-document';
 
 describe('AngularEditor', () => {
@@ -41,6 +42,51 @@ describe('AngularEditor', () => {
         });
 
         afterEach(() => window.getSelection()?.removeAllRanges());
+
+        it('returns only a live non-void element at a collapsed whole-element point', () => {
+            const { editor } = component;
+            const block = editor.children[1] as Element;
+            editor.selection = elementRange([1]);
+            expect(AngularEditor.getSelectedElement(editor)).toEqual([block, [1]]);
+            expect(AngularEditor.isElementSelected(editor)).toBeTrue();
+
+            editor.isVoid = node => node === block;
+            expect(AngularEditor.getSelectedElement(editor)).toBeNull();
+            for (const path of [[0, 0], [9], []]) {
+                editor.selection = elementRange(path);
+                expect(AngularEditor.getSelectedElement(editor)).toBeNull();
+            }
+        });
+
+        it('distinguishes whole-element selection from text and block card cursors', () => {
+            const { editor } = component;
+            for (const offset of [-1, -2]) {
+                editor.selection = Editor.range(editor, { path: [1], offset });
+                expect(AngularEditor.isElementSelected(editor)).toBeFalse();
+            }
+            editor.selection = Editor.range(editor, Editor.start(editor, [1]));
+            expect(AngularEditor.isElementSelected(editor)).toBeFalse();
+            editor.selection = Editor.range(editor, [1]);
+            expect(AngularEditor.isElementSelected(editor)).toBeFalse();
+            editor.selection = { anchor: elementRange([1]).anchor, focus: Editor.end(editor, [2]) };
+            expect(AngularEditor.isElementSelected(editor)).toBeFalse();
+            editor.selection = null;
+            expect(AngularEditor.isElementSelected(editor)).toBeFalse();
+        });
+
+        it('uses the root index for whole-element selections at the edge of a virtual viewport', () => {
+            const { editor, editableComponent } = component;
+            editableComponent['inViewportIndics'] = [1, 2];
+            editableComponent.calculateVirtualScrollSelection(Editor.range(editor, [1]));
+            expect(EDITOR_TO_VIRTUAL_SCROLL_SELECTION.get(editor)).toBeTruthy();
+            const block = elementRange([1]);
+            const paragraph = elementRange([1, 0]);
+            expect(editableComponent.calculateVirtualScrollSelection(block)).toBe(block);
+            expect(EDITOR_TO_VIRTUAL_SCROLL_SELECTION.get(editor)).toBeNull();
+            expect(editableComponent.calculateVirtualScrollSelection(paragraph)).toBe(paragraph);
+            editableComponent['inViewportIndics'] = [2];
+            expect(editableComponent.calculateVirtualScrollSelection(paragraph)).toBeNull();
+        });
 
         it('keeps each caret inside its element and resolves saved ranges independently', fakeAsync(() => {
             const { editor } = component;
@@ -92,6 +138,7 @@ describe('AngularEditor', () => {
             Transforms.insertNodes(editor, { type: 'paragraph', children: [{ text: 'new' }] }, { at: [0] });
             flush();
             expect(AngularEditor.toSlateRange(editor, range, options)).toEqual(elementRange([2]));
+            expect(AngularEditor.getSelectedElement(editor)?.[1]).toEqual([2]);
         }));
 
         it('ignores a detached caret after another element takes its path', fakeAsync(() => {
