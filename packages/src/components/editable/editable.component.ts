@@ -46,7 +46,6 @@ import { HistoryEditor } from 'slate-history';
 import { BeforeInputEvent, extractBeforeInputEvent } from '../../custom-event/BeforeInputEventPlugin';
 import { BEFORE_INPUT_EVENTS } from '../../custom-event/before-input-polyfill';
 import { AngularEditor } from '../../plugins/angular-editor';
-import { getSelectedElement } from '../../plugins/with-dom';
 import { SlateVirtualScrollConfig, VirtualViewResult } from '../../types';
 import { SlateErrorCode } from '../../types/error';
 import { SlatePlaceholder } from '../../types/feature';
@@ -125,7 +124,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     private destroy$ = new Subject();
     // A fresh object distinguishes consecutive compositions on the same text node.
     private composition: { element?: HTMLElement } | null = null;
-    private elementExtension?: { origin: NodeEntry<Element>; unlisten: () => void };
 
     isComposing = false;
     isDraggingInternally = false;
@@ -1470,10 +1468,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 // for example, double-click the last cell of the table to select a non-editable DOM
                 const range = AngularEditor.toSlateRange(this.editor, domSelection, { exactMatch: false, suppressThrow: true });
                 if (range) {
-                    const origin = this.elementExtension?.origin;
-                    if (origin && Range.isExpanded(range)) {
-                        this.extendFromElement(range, origin);
-                    }
                     const clampedRecord = EDITOR_TO_CLAMPED_SELECTION.get(this.editor);
                     if (
                         clampedRecord &&
@@ -1722,7 +1716,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMBlur(event: FocusEvent) {
-        this.endElementExtension();
         if (
             this.readonly ||
             this.isUpdatingSelection ||
@@ -1773,48 +1766,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         IS_FOCUSED.delete(this.editor);
     }
 
-    // Browsers can move the native caret onto the adjacent text when extending.
-    // Keep the original block included even if the drag changes direction.
-    private extendFromElement(range: Range, [element, path]: NodeEntry<Element>) {
-        if (Node.getIf(this.editor, path) !== element || !Path.isAncestor(path, range.anchor.path)) return;
-        const [start, end] = Editor.edges(this.editor, path);
-        if (Point.equals(range.anchor, end) && Point.isAfter(range.focus, end)) {
-            range.anchor = start;
-        } else if (Point.equals(range.anchor, start) && Point.isBefore(range.focus, start)) {
-            range.anchor = end;
-        }
-    }
-
-    private startElementExtension(until: 'mouseup' | 'keyup') {
-        if (this.elementExtension) return;
-        const origin = getSelectedElement(this.editor);
-        if (!origin) return;
-        const doc = this.elementRef.nativeElement.ownerDocument;
-        const unlisten = this.renderer2.listen(
-            doc,
-            until,
-            () => {
-                // A quick release can arrive before the final selectionchange.
-                this.toSlateSelection();
-                this.endElementExtension();
-            },
-            { capture: true }
-        );
-        this.elementExtension = { origin, unlisten };
-    }
-
-    private endElementExtension() {
-        this.elementExtension?.unlisten();
-        this.elementExtension = undefined;
-    }
-
     private onDOMMouseDown(event: MouseEvent) {
-        this.endElementExtension();
-        if (event.defaultPrevented || event.button !== 0 || !AngularEditor.hasEditableTarget(this.editor, event.target)) {
-            return;
-        }
-        if (event.shiftKey) {
-            this.startElementExtension('mouseup');
+        if (event.defaultPrevented || event.button !== 0 || event.shiftKey || !AngularEditor.hasEditableTarget(this.editor, event.target)) {
             return;
         }
         const clampedRecord = EDITOR_TO_CLAMPED_SELECTION.get(this.editor);
@@ -2088,9 +2041,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             !this.isComposing &&
             !this.isDOMEventHandled(event, this.keydown)
         ) {
-            if (event.shiftKey && event.key.startsWith('Arrow')) {
-                this.startElementExtension('keyup');
-            }
             const nativeEvent = event;
             const { selection } = editor;
 
@@ -2415,7 +2365,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     //#endregion
 
     ngOnDestroy() {
-        this.endElementExtension();
         this.isComposing = false;
         this.composition = null;
         this.editorResizeObserver?.disconnect();
