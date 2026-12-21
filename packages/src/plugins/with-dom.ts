@@ -4,8 +4,7 @@ import {
     getCardTargetAttribute,
     isCardLeftByTargetAttr
 } from '../utils/block-card';
-import { getZeroTextNode } from '../utils/dom';
-import { BasePoint, BaseRange, Editor, Node, Path, Point, Range, Element, NodeEntry } from 'slate';
+import { BasePoint, BaseRange, Editor, Node, Point, Range, Element, NodeEntry } from 'slate';
 import {
     DOMEditor,
     DOMElement,
@@ -15,6 +14,7 @@ import {
     DOMSelection,
     DOMStaticRange,
     EDITOR_TO_ELEMENT,
+    ELEMENT_TO_NODE,
     hasShadowRoot,
     IS_CHROME,
     isDOMElement,
@@ -50,30 +50,26 @@ const customToDOMNode = (editor: Editor, node: Node): HTMLElement => {
 DOMEditor.toDOMNode = customToDOMNode as unknown as (editor: DOMEditor, node: Node) => HTMLElement;
 
 const ELEMENT_SELECTION_OFFSET = -3;
-const ELEMENT_CARET_ATTRIBUTE = 'data-slate-node-select';
+const ELEMENT_TO_CARET = new WeakMap<HTMLElement, Comment>();
 
-const isWholeElementPoint = (editor: Editor, point: Point): boolean => {
-    if (point.offset !== ELEMENT_SELECTION_OFFSET) return false;
-    const node = Node.getIf(editor, point.path);
-    return Element.isElement(node) && !Editor.isVoid(editor, node);
-};
+export function getSelectedElement(editor: AngularEditor): NodeEntry<Element> | undefined {
+    const { selection } = editor;
+    if (selection?.anchor.offset !== ELEMENT_SELECTION_OFFSET || !Range.isCollapsed(selection)) return;
+    const { path } = selection.anchor;
+    const node = Node.getIf(editor, path);
+    if (Element.isElement(node) && !Editor.isVoid(editor, node)) return [node, path];
+}
 
-// The editor owns one hidden caret. Only the Slate selection identifies the element.
-const getElementCaret = (root: HTMLElement): DOMPoint => {
-    let caret = root.querySelector<HTMLElement>(`:scope > [${ELEMENT_CARET_ATTRIBUTE}]`);
-    if (!caret) {
-        caret = root.ownerDocument.createElement('span');
-        caret.setAttribute(ELEMENT_CARET_ATTRIBUTE, 'true');
-        caret.style.cssText =
-            'position: fixed; top: 0; left: 0; width: 0; height: 0; overflow: hidden;' +
-            'opacity: 0; pointer-events: none; caret-color: transparent; user-select: text;';
-        root.appendChild(caret);
+// A comment gives the element its own DOM position. It adds no text or layout
+// and normalizeDOMPoint skips it when resolving ordinary child boundaries.
+const getElementCaret = (element: HTMLElement): Comment => {
+    let caret = ELEMENT_TO_CARET.get(element);
+    if (!caret || caret.parentElement !== element) {
+        caret = element.ownerDocument.createComment('');
+        element.appendChild(caret);
+        ELEMENT_TO_CARET.set(element, caret);
     }
-    // An interrupted composition may have changed or removed the zero-width text.
-    if (caret.childNodes.length !== 1 || caret.firstChild?.nodeType !== DOMNode.TEXT_NODE || caret.textContent !== '\uFEFF') {
-        caret.replaceChildren(getZeroTextNode());
-    }
-    return [caret.firstChild!, 1];
+    return caret;
 };
 
 const toDOMPointForBlockCard = (editor: AngularEditor, point: Point): DOMPoint | undefined => {
@@ -93,13 +89,13 @@ const toDOMPointForBlockCard = (editor: AngularEditor, point: Point): DOMPoint |
 };
 
 const customToDOMPoint = (editor: AngularEditor, point: Point): DOMPoint => {
-    if (isWholeElementPoint(editor, point)) {
-        return getElementCaret(customToDOMNode(editor, editor));
-    }
-
     const [node] = Editor.node(editor, point.path);
     const el = customToDOMNode(editor, node);
     let domPoint: DOMPoint | undefined;
+
+    if (point.offset === ELEMENT_SELECTION_OFFSET && Element.isElement(node) && !Editor.isVoid(editor, node)) {
+        return [getElementCaret(el), 0];
+    }
 
     const domPointForBlackCard = toDOMPointForBlockCard(editor, point);
     if (domPointForBlackCard) {
@@ -190,21 +186,18 @@ const customToSlatePoint = <T extends boolean>(
     }
 ): T extends true ? Point | null : Point => {
     const { exactMatch, suppressThrow } = options;
+    const host = domPoint[0].nodeType === DOMNode.COMMENT_NODE && domPoint[0].parentElement;
+    if (host && ELEMENT_TO_CARET.get(host) === domPoint[0] && DOMEditor.hasDOMNode(editor, host)) {
+        const element = ELEMENT_TO_NODE.get(host);
+        if (Element.isElement(element) && !Editor.isVoid(editor, element)) {
+            return { path: DOMEditor.findPath(editor, element), offset: ELEMENT_SELECTION_OFFSET };
+        }
+    }
+
     const [nearestNode, nearestOffset] = normalizeDOMPoint(domPoint);
     let parentNode = nearestNode.parentNode as DOMElement;
     let textNode: DOMElement | null = null;
     let offset = 0;
-
-    if (parentNode?.hasAttribute(ELEMENT_CARET_ATTRIBUTE) && parentNode.parentElement === EDITOR_TO_ELEMENT.get(editor)) {
-        // Normalizing the end of the editor can also land inside the hidden caret.
-        if (domPoint[0] === parentNode.parentElement) {
-            return Editor.end(editor, []);
-        }
-        const { selection } = editor;
-        if (selection && Range.isCollapsed(selection) && isWholeElementPoint(editor, selection.anchor)) {
-            return selection.anchor;
-        }
-    }
 
     const slatePointForBlockCard = toSlatePointForBlockCard(editor, domPoint, nearestNode, options.isCollapsed);
     if (slatePointForBlockCard) {
@@ -350,17 +343,13 @@ const customToSlateRange = <T extends boolean>(
     let range: Range = { anchor: anchor as Point, focus: focus as Point };
     // Only a collapsed range can select an element. Extend from its outer text boundary.
     if (!isCollapsed && (anchor.offset === ELEMENT_SELECTION_OFFSET || focus.offset === ELEMENT_SELECTION_OFFSET)) {
-        // The shared caret follows every block. Use document paths for direction,
-        // extending from the end when the focus is inside the selected element.
-        const backward = Path.isAfter(anchor.path, focus.path) || Path.isAncestor(anchor.path, focus.path);
+        // The caret follows the element's children, whereas -3 sorts before their text.
+        const backward = isDOMSelection(domRange) && domRange.getRangeAt(0).startContainer === focusNode;
         if (anchor.offset === ELEMENT_SELECTION_OFFSET) {
             range.anchor = Editor.point(editor, anchor.path, { edge: backward ? 'end' : 'start' });
         }
         if (focus.offset === ELEMENT_SELECTION_OFFSET) {
             range.focus = Editor.point(editor, focus.path, { edge: backward ? 'start' : 'end' });
-        }
-        if (backward && !isDOMSelection(domRange)) {
-            range = { anchor: range.focus, focus: range.anchor };
         }
     }
 
