@@ -352,6 +352,18 @@ const initialValue = [
 
 基础使用代码仓储: [https://github.com/pubuzhixing8/slate-angular-basic](https://github.com/pubuzhixing8/slate-angular-basic)
 
+### 整块选中
+
+对于正文可编辑的非 void 元素，可以在标题区设置 `contenteditable="false"`，再通过 `withAngular` 返回的编辑器指定哪些类型支持整块选中。
+
+```ts
+editor.isSelectableElement = element => element.type === 'callout';
+```
+
+整块选中默认关闭。开启后，点击标题区选中整个元素，点击正文仍可编辑文字。标题区的输入框、文本域和下拉框保留原有交互。
+
+调用 `AngularEditor.selectElement(editor, path)` 也可以选中元素。编辑器只读或目标不符合条件时，方法返回 `false` 并保留原选区。元素组件和 flavour 可用 `this.isElementSelected` 控制工具栏的显示。插件可调用 `AngularEditor.getSelectedElement(editor)` 获取选中的 `[element, path]`。
+
 ## 谁在使用 slate-angular?
 
 <table style="margin-top: 20px;">

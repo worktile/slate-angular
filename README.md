@@ -356,6 +356,18 @@ const initialValue = [
 
 basic usage: [https://github.com/pubuzhixing8/slate-angular-basic](https://github.com/pubuzhixing8/slate-angular-basic)
 
+### Whole-element selection
+
+For a non-void block with an editable body, set `contenteditable="false"` on its header. Then enable whole-element selection for the block type on the editor returned by `withAngular`.
+
+```ts
+editor.isSelectableElement = element => element.type === 'callout';
+```
+
+Clicking the header selects the block. The body remains editable. Header inputs, textareas and selects keep their normal behavior. Whole-element selection is disabled by default.
+
+To select a block from code, call `AngularEditor.selectElement(editor, path)`. It returns `false` and preserves the current selection if the editor is read-only or the target is ineligible. Use `this.isElementSelected` in an element component or flavour to show a toolbar, or `AngularEditor.getSelectedElement(editor)` to read the selected `[element, path]`.
+
 ## Who is using slate-angular?
 
 <table style="margin-top: 20px;">

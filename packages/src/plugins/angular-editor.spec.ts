@@ -43,6 +43,86 @@ describe('AngularEditor', () => {
 
         afterEach(() => window.getSelection()?.removeAllRanges());
 
+        it('keeps the original selection and focus when whole-element selection is unavailable', fakeAsync(() => {
+            const { editor } = component;
+            Transforms.select(editor, Editor.start(editor, [0]));
+            flush();
+            const { selection } = editor;
+            const focused = document.activeElement;
+            expect(AngularEditor.selectElement(editor, [1])).toBeFalse();
+            editor.isSelectableElement = element => element.type === 'block-quote';
+            for (const path of [[], [0], [0, 0], [9]]) {
+                expect(AngularEditor.selectElement(editor, path)).toBeFalse();
+            }
+            editor.isSelectableElement = () => true;
+            editor.isVisible = element => element !== editor.children[2];
+            editor.isExpanded = element => element !== editor.children[1];
+            expect(AngularEditor.selectElement(editor, [2])).toBeFalse();
+            expect(AngularEditor.selectElement(editor, [1, 0])).toBeFalse();
+            editor.isVoid = element => element === editor.children[1];
+            expect(AngularEditor.selectElement(editor, [1])).toBeFalse();
+            expect(editor.selection).toBe(selection);
+            expect(document.activeElement).toBe(focused);
+        }));
+
+        it('selects a nested element and focuses its local caret', fakeAsync(() => {
+            const { editor } = component;
+            editor.isSelectableElement = element => element.type === 'paragraph';
+            expect(AngularEditor.selectElement(editor, [1, 0])).toBeTrue();
+            flush();
+            expect(AngularEditor.getSelectedElement(editor)?.[1]).toEqual([1, 0]);
+            expect(document.activeElement).toBe(AngularEditor.toDOMNode(editor, editor));
+            expect(AngularEditor.toSlateRange(editor, window.getSelection()!, options)).toEqual(elementRange([1, 0]));
+        }));
+
+        it('selects an opted-in header and restores focus from its button', fakeAsync(() => {
+            const { editor } = component;
+            const block = AngularEditor.toDOMNode(editor, editor.children[1]);
+            const button = document.createElement('button');
+            button.contentEditable = 'false';
+            block.prepend(button);
+            button.click();
+            expect(AngularEditor.isElementSelected(editor)).toBeFalse();
+
+            editor.isSelectableElement = element => element.type === 'block-quote';
+            AngularEditor.focus(editor);
+            button.focus();
+            button.click();
+            flush();
+            expect(editor.selection).toEqual(elementRange([1]));
+            expect(document.activeElement).toBe(AngularEditor.toDOMNode(editor, editor));
+
+            // A focusable header can move the native caret without changing Slate's selection.
+            button.focus();
+            window.getSelection()!.removeAllRanges();
+            button.click();
+            flush();
+            expect(document.activeElement).toBe(AngularEditor.toDOMNode(editor, editor));
+            expect(AngularEditor.toSlateRange(editor, window.getSelection()!, options)).toEqual(elementRange([1]));
+        }));
+
+        it('leaves the body, form controls, Shift clicks and handled clicks alone', fakeAsync(() => {
+            const { editor, editableComponent } = component;
+            editor.isSelectableElement = () => true;
+            const block = AngularEditor.toDOMNode(editor, editor.children[1]);
+            const header = document.createElement('div');
+            header.contentEditable = 'false';
+            block.prepend(header);
+            Transforms.select(editor, Editor.start(editor, [1]));
+            flush();
+            const { selection } = editor;
+            block.click();
+            for (const tag of ['input', 'textarea', 'select']) {
+                const control = document.createElement(tag);
+                header.append(control);
+                control.click();
+            }
+            header.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+            editableComponent.click = event => event.preventDefault();
+            header.click();
+            expect(editor.selection).toBe(selection);
+        }));
+
         it('returns only a live non-void element at a collapsed whole-element point', () => {
             const { editor } = component;
             const block = editor.children[1] as Element;
