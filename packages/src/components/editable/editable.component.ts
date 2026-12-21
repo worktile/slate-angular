@@ -339,7 +339,12 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
     writeValue(value: Element[]) {
         if (value && value.length) {
+            // External values bypass Slate operations. A reused path can now refer to another element.
+            const selected = AngularEditor.getSelectedElement(this.editor);
             this.editor.children = value;
+            if (selected && Node.getIf(this.editor, selected[1]) !== selected[0]) {
+                this.editor.selection = null;
+            }
             this.initializeContext();
             if (this.isEnabledVirtualScroll()) {
                 const previousInViewportChildren = [...this.inViewportChildren];
@@ -1529,7 +1534,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         const { selection } = editor;
         const { inputType: type } = event;
         const data = event.dataTransfer || event.data || undefined;
-        if (IS_ANDROID) {
+        const selectedPath = getElementSelectionPath(selection);
+        if (IS_ANDROID && !selectedPath) {
             let targetRange: Range | null = null;
             let [nativeTargetRange] = event.getTargetRanges();
             if (nativeTargetRange) {
@@ -1590,6 +1596,9 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         ) {
             try {
                 event.preventDefault();
+
+                const composing = this.isComposing || event.isComposing;
+                if (selectedPath && (type === 'deleteByComposition' || (composing && type?.startsWith('delete')))) return;
 
                 // COMPAT: If the selection is expanded, even if the command seems like
                 // a delete forward/backward command it should delete the selection.
@@ -2051,7 +2060,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             const { selection } = editor;
 
             const element = editor.children[selection !== null ? selection.focus.path[0] : 0];
-            const isRTL = direction(Node.string(element)) === 'rtl';
+            const isRTL = !!element && direction(Node.string(element)) === 'rtl';
 
             try {
                 // COMPAT: Since we prevent the default behavior on
