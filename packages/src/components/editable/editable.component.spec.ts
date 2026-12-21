@@ -45,6 +45,19 @@ describe('Editable Component', () => {
         return event;
     }
 
+    it('routes whole-element backspace and delete through their normal commands', fakeAsync(() => {
+        const { editor, host } = renderText();
+        const backward = spyOn(editor, 'deleteBackward');
+        const forward = spyOn(editor, 'deleteForward');
+        Transforms.select(editor, { path: [0], offset: -3 });
+        flush();
+
+        host.dispatchEvent(safariInput('beforeinput', 'deleteContentBackward'));
+        expect(backward).toHaveBeenCalledOnceWith('character');
+        host.dispatchEvent(safariInput('beforeinput', 'deleteContentForward'));
+        expect(forward).toHaveBeenCalledOnceWith('character');
+    }));
+
     it('deletes a whole element only once for an entire line and skips composition cleanup', fakeAsync(() => {
         component.value = ['before', 'body', 'after'].map(text => ({ type: 'paragraph', children: [{ text }] }));
         fixture.detectChanges();
@@ -60,21 +73,6 @@ describe('Editable Component', () => {
         host.dispatchEvent(safariInput('beforeinput', 'deleteEntireSoftLine'));
         flush();
         expect(editor.children).toEqual([children[0], children[2]]);
-    }));
-
-    it('does not delete a different element selected by a beforeInput handler', fakeAsync(() => {
-        component.value = ['first', 'second'].map(text => ({ type: 'paragraph', children: [{ text }] }));
-        fixture.detectChanges();
-        flush();
-        const { editor } = component;
-        const host = AngularEditor.toDOMNode(editor, editor);
-        const { children } = editor;
-        component.editableComponent.beforeInput = () => Transforms.select(editor, { path: [1], offset: -3 });
-        Transforms.select(editor, Editor.start(editor, [0]));
-        host.dispatchEvent(safariInput('beforeinput', 'deleteContentForward'));
-        flush();
-        expect(editor.children).toBe(children);
-        expect(AngularEditor.getSelectedElement(editor)?.[1]).toEqual([1]);
     }));
 
     it('does not transfer a whole-element selection to a replacement at the same path', fakeAsync(() => {

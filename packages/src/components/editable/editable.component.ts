@@ -1597,16 +1597,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             try {
                 event.preventDefault();
 
-                // A beforeInput handler may have changed the target. Never delete the new selection.
-                if (type?.startsWith('delete') && (selectedPath || getElementSelectionPath(editor.selection))) {
-                    if (editor.selection !== selection || this.isComposing || event.isComposing) return;
-                    // Delete once for an entire line and leave composition, cut and drag cleanup alone.
-                    const directional = type.endsWith('Backward') || type.endsWith('Forward');
-                    if (directional || type === 'deleteContent' || type === 'deleteEntireSoftLine') {
-                        Editor.deleteFragment(editor);
-                    }
-                    return;
-                }
+                if (selectedPath && (this.isComposing || event.isComposing) && type?.startsWith('delete')) return;
 
                 // COMPAT: If the selection is expanded, even if the command seems like
                 // a delete forward/backward command it should delete the selection.
@@ -1620,7 +1611,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                     case 'deleteByComposition':
                     case 'deleteByCut':
                     case 'deleteByDrag': {
-                        Editor.deleteFragment(editor);
+                        if (!selectedPath) Editor.deleteFragment(editor);
                         break;
                     }
 
@@ -1637,7 +1628,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
                     case 'deleteEntireSoftLine': {
                         Editor.deleteBackward(editor, { unit: 'line' });
-                        Editor.deleteForward(editor, { unit: 'line' });
+                        // Backward deletion already removed the whole element.
+                        if (!selectedPath) Editor.deleteForward(editor, { unit: 'line' });
                         break;
                     }
 
