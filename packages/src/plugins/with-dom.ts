@@ -1,9 +1,12 @@
+import { getCardTargetAttribute, isCardLeftByTargetAttr } from '../utils/block-card';
 import {
-    FAKE_LEFT_BLOCK_CARD_OFFSET,
-    FAKE_RIGHT_BLOCK_CARD_OFFSET,
-    getCardTargetAttribute,
-    isCardLeftByTargetAttr
-} from '../utils/block-card';
+    createElementPoint,
+    ElementPointOffset,
+    getSelectedElement,
+    isSelectedElementPoint,
+    normalizeElementRange
+} from '../utils/element-point';
+import { getOrCreateElementSelectNode, isElementSelectNode } from '../utils/element-selection-dom';
 import { BasePoint, BaseRange, Editor, Node, Point, Range, Element, NodeEntry, point } from 'slate';
 import {
     DOMEditor,
@@ -23,7 +26,7 @@ import {
     NODE_TO_PARENT,
     normalizeDOMPoint
 } from 'slate-dom';
-import { AngularEditor } from './angular-editor';
+import type { AngularEditor } from './angular-editor';
 
 export interface CustomDOMEditor extends DOMEditor {
     hasEditableTarget: (editor: CustomDOMEditor, target: EventTarget | null) => target is DOMNode;
@@ -52,8 +55,8 @@ const toDOMPointForBlockCard = (editor: AngularEditor, point: Point): DOMPoint |
     const [node] = Editor.node(editor, point.path);
     const [parentNode] = Editor.parent(editor, point.path);
     if (editor.isBlockCard(parentNode) || editor.isBlockCard(node)) {
-        if (point.offset < 0) {
-            if (point.offset === FAKE_LEFT_BLOCK_CARD_OFFSET) {
+        if (point.offset === ElementPointOffset.Before || point.offset === ElementPointOffset.After) {
+            if (point.offset === ElementPointOffset.Before) {
                 const cursorNode = CustomDOMEditor.getCardCursorNode(editor, node, { direction: 'left' });
                 return [cursorNode!, 1];
             } else {
@@ -75,6 +78,13 @@ const toDOMPointForBlockCard = (editor: AngularEditor, point: Point): DOMPoint |
 };
 
 const customToDOMPoint = (editor: AngularEditor, point: Point): DOMPoint => {
+    if (isSelectedElementPoint(point)) {
+        const editorEl = EDITOR_TO_ELEMENT.get(editor);
+        if (editorEl) {
+            return [getOrCreateElementSelectNode(editorEl), 1];
+        }
+    }
+
     const [node] = Editor.node(editor, point.path);
     const el = customToDOMNode(editor, node);
     let domPoint: DOMPoint | undefined;
@@ -138,11 +148,10 @@ const toSlatePointForBlockCard = (editor: AngularEditor, domPoint: DOMPoint, nea
         const blockCardEntry = CustomDOMEditor.toSlateCardEntry(editor, domNode) || CustomDOMEditor.toSlateCardEntry(editor, nearestNode);
         const [, blockPath] = blockCardEntry;
         if (domSelection!.isCollapsed) {
-            if (isCardLeftByTargetAttr(cardTargetAttr)) {
-                return { path: blockPath, offset: -1 };
-            } else {
-                return { path: blockPath, offset: -2 };
-            }
+            return createElementPoint(
+                blockPath,
+                isCardLeftByTargetAttr(cardTargetAttr) ? ElementPointOffset.Before : ElementPointOffset.After
+            );
         }
         if (isCardLeftByTargetAttr(cardTargetAttr)) {
             return Editor.start(editor, blockPath);
@@ -166,6 +175,12 @@ const customToSlatePoint = <T extends boolean>(
     let parentNode = nearestNode.parentNode as DOMElement;
     let textNode: DOMElement | null = null;
     let offset = 0;
+
+    if (isElementSelectNode(domPoint[0]) || isElementSelectNode(nearestNode)) {
+        if (editor.selection && getSelectedElement(editor)) {
+            return editor.selection.anchor;
+        }
+    }
 
     const slatePointForBlockCard = toSlatePointForBlockCard(editor, domPoint, nearestNode);
     if (slatePointForBlockCard) {
@@ -309,7 +324,10 @@ const customToSlateRange = <T extends boolean>(
         return null as T extends true ? Range | null : Range;
     }
 
-    let range: Range = { anchor: anchor as Point, focus: focus as Point };
+    let range = normalizeElementRange(editor as AngularEditor, { anchor, focus });
+    if (!range) {
+        return null as T extends true ? Range | null : Range;
+    }
     // if the selection is a hanging range that ends in a void
     // and the DOM focus is an Element
     // (meaning that the selection ends before the element)
@@ -390,14 +408,12 @@ export const CustomDOMEditor = {
     },
     isBlockCardLeftCursor(editor: Editor) {
         return (
-            editor.selection?.anchor?.offset === FAKE_LEFT_BLOCK_CARD_OFFSET &&
-            editor.selection?.focus?.offset === FAKE_LEFT_BLOCK_CARD_OFFSET
+            editor.selection?.anchor?.offset === ElementPointOffset.Before && editor.selection?.focus?.offset === ElementPointOffset.Before
         );
     },
     isBlockCardRightCursor(editor: Editor) {
         return (
-            editor.selection?.anchor?.offset === FAKE_RIGHT_BLOCK_CARD_OFFSET &&
-            editor.selection?.focus?.offset === FAKE_RIGHT_BLOCK_CARD_OFFSET
+            editor.selection?.anchor?.offset === ElementPointOffset.After && editor.selection?.focus?.offset === ElementPointOffset.After
         );
     },
     getCardCursorNode(
@@ -409,15 +425,10 @@ export const CustomDOMEditor = {
     ) {
         const blockCardElement = DOMEditor.toDOMNode(editor, blockCardNode);
         const cardCenter = blockCardElement.parentElement!;
-        return options.direction === 'left'
-            ? cardCenter.previousElementSibling!.firstChild
-            : cardCenter.nextElementSibling!.firstChild;
+        return options.direction === 'left' ? cardCenter.previousElementSibling!.firstChild : cardCenter.nextElementSibling!.firstChild;
     },
     toSlateCardEntry(editor: AngularEditor, node: DOMNode): NodeEntry {
-        const element = node.parentElement!
-            .closest('.slate-block-card')
-            ?.querySelector('[card-target="card-center"]')!
-            .firstElementChild!;
+        const element = node.parentElement!.closest('.slate-block-card')?.querySelector('[card-target="card-center"]')!.firstElementChild!;
         const slateNode = DOMEditor.toSlateNode(editor, element);
         const path = DOMEditor.findPath(editor, slateNode);
         return [slateNode, path];

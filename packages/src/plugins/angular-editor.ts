@@ -1,7 +1,7 @@
 import { Editor, Node, Path, Transforms, Element } from 'slate';
 import { Injector } from '@angular/core';
 import { SlateError } from '../types/error';
-import { FAKE_LEFT_BLOCK_CARD_OFFSET, FAKE_RIGHT_BLOCK_CARD_OFFSET } from '../utils/block-card';
+import { createElementPoint, ElementPointOffset, getSelectableElement, getSelectedElement } from '../utils/element-point';
 import { CustomDOMEditor } from './with-dom';
 import { DOMEditor, EDITOR_TO_ELEMENT, IS_FOCUSED } from 'slate-dom';
 import { ClipboardData } from '../types/clipboard';
@@ -11,6 +11,7 @@ import { EDITOR_TO_VIRTUAL_SCROLL_CONFIG } from '../utils/virtual-scroll';
  * An Angular and DOM-specific version of the `Editor` interface.
  */
 export interface AngularEditor extends CustomDOMEditor {
+    deleteSelectedElement: () => void;
     deleteCutData: () => void;
     selectAll: () => void;
     isVisible: (element: Element) => boolean;
@@ -19,6 +20,8 @@ export interface AngularEditor extends CustomDOMEditor {
     onClick: (event: MouseEvent) => void;
     injector: Injector;
     isBlockCard: (node: Node) => boolean;
+    /** Opt in to whole-element selection from non-editable controls. Children remain editable. */
+    isSelectableElement: (element: Element) => boolean;
     isExpanded: (node: Element) => boolean;
     isFloating: (node: Element) => boolean;
     getRoughHeight: (node: Element, defaultHeight?: number) => number;
@@ -93,11 +96,34 @@ export const AngularEditor = {
             direction: 'left' | 'right';
         }
     ) {
-        const cursor = {
-            path,
-            offset: options.direction === 'left' ? FAKE_LEFT_BLOCK_CARD_OFFSET : FAKE_RIGHT_BLOCK_CARD_OFFSET
-        };
-        Transforms.select(editor, { anchor: cursor, focus: cursor });
+        Transforms.select(
+            editor,
+            createElementPoint(path, options.direction === 'left' ? ElementPointOffset.Before : ElementPointOffset.After)
+        );
+    },
+    getSelectedElement,
+    /** True only for a whole element, never for a text caret or range inside it. */
+    isElementSelected(editor: AngularEditor) {
+        return !!getSelectedElement(editor);
+    },
+    /**
+     * Select a whole element and focus the editor. Return false without changing
+     * the current selection if the editor is read-only or the target is ineligible.
+     */
+    selectElement(editor: AngularEditor, path: Path): boolean {
+        if (DOMEditor.isReadOnly(editor) || !getSelectableElement(editor, path)) {
+            return false;
+        }
+        Transforms.select(editor, createElementPoint(path, ElementPointOffset.Selected));
+        const el = EDITOR_TO_ELEMENT.get(editor);
+        if (el) {
+            const root = DOMEditor.findDocumentOrShadowRoot(editor);
+            if (root.activeElement !== el) {
+                el.focus({ preventScroll: true });
+            }
+        }
+        AngularEditor.focus(editor);
+        return true;
     },
     focus: (editor: AngularEditor, options = { retries: 5 }) => {
         // Return if already focused

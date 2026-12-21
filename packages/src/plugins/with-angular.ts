@@ -12,13 +12,16 @@ import {
     VIRTUAL_SCROLL_DEFAULT_BLOCK_HEIGHT
 } from '../utils';
 import { getClipboardData, setClipboardData } from '../utils/clipboard/clipboard';
+import { setElementClipboardData } from '../utils/clipboard/element';
+import { isElementSelectionRange } from '../utils/element-point';
 import { AngularEditor } from './angular-editor';
+import { withElementSelection } from './with-element-selection';
 import { Key, NODE_TO_KEY, withDOM } from 'slate-dom';
 import { getPlainText, isDOMText } from '../utils/dom';
 
 export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x-slate-fragment') => {
     let e = editor as T & AngularEditor;
-    let { apply } = e;
+    const { apply } = e;
 
     e = withDOM(e, clipboardFormatKey);
 
@@ -27,6 +30,10 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
 
         if (!selection) {
             return;
+        }
+
+        if (isElementSelectionRange(selection)) {
+            return setElementClipboardData(e, dataTransfer);
         }
 
         const [start] = Range.edges(selection);
@@ -137,7 +144,9 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
     e.deleteCutData = () => {
         const { selection } = editor;
         if (selection) {
-            if (Range.isExpanded(selection)) {
+            if (isElementSelectionRange(selection)) {
+                e.deleteSelectedElement();
+            } else if (Range.isExpanded(selection)) {
                 Editor.deleteFragment(editor);
             } else {
                 const node = Node.parent(editor, selection.anchor.path);
@@ -148,8 +157,15 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
         }
     };
 
+    // slate-dom reports success as soon as it finds data, even if insertion was skipped.
+    const { insertFragmentData, insertTextData } = e;
+    e.insertFragmentData = data => !isElementSelectionRange(e.selection) && insertFragmentData(data);
+    e.insertTextData = data => !isElementSelectionRange(e.selection) && insertTextData(data);
+
     e.insertData = async (data: DataTransfer) => {
-        if (!(await e.customInsertFragmentData(data, null))) {
+        if (isElementSelectionRange(e.selection)) return;
+        const inserted = await e.customInsertFragmentData(data, null);
+        if (!inserted && !isElementSelectionRange(e.selection)) {
             e.insertTextData(data);
         }
     };
@@ -159,7 +175,8 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
          * Checking copied fragment from application/x-slate-fragment or data-slate-fragment
          */
         const clipboardData = contextClipboardData || (await getClipboardData(data));
-        if (clipboardData && clipboardData.elements) {
+        // The selection may have changed while reading the clipboard.
+        if (clipboardData && clipboardData.elements && !isElementSelectionRange(e.selection)) {
             e.insertFragment(clipboardData.elements);
             return true;
         }
@@ -169,7 +186,7 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
     e.customInsertTextData = async (data: DataTransfer): Promise<boolean> => {
         const clipboardData = await getClipboardData(data);
 
-        if (clipboardData && clipboardData.text) {
+        if (clipboardData && clipboardData.text && !isElementSelectionRange(e.selection)) {
             const lines = clipboardData.text.split(/\r\n|\r|\n/);
             let split = false;
 
@@ -276,7 +293,7 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
 
     e.isFloating = element => false;
 
-    return e;
+    return withElementSelection(e);
 };
 
 const getMatches = (editor: AngularEditor, path: Path): [Path, Key][] => {

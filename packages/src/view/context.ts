@@ -22,6 +22,8 @@ export interface SlateChildrenContext {
 export interface SlateElementContext<T extends Element = Element> {
     element: T;
     selection: Range | null;
+    /** Forward a nested element selection without selecting its ancestors. */
+    childrenSelection?: Range | null;
     decorations: Range[];
     attributes: SlateElementAttributes;
     contentEditable?: boolean;

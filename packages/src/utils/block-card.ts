@@ -1,8 +1,9 @@
-import { DOMNode, DOMSelection } from "slate-dom";
+import { DOMNode, DOMSelection } from 'slate-dom';
+import { ElementPointOffset } from './element-point';
 
-export const FAKE_LEFT_BLOCK_CARD_OFFSET = -1;
+export const FAKE_LEFT_BLOCK_CARD_OFFSET = ElementPointOffset.Before;
 
-export const FAKE_RIGHT_BLOCK_CARD_OFFSET = -2;
+export const FAKE_RIGHT_BLOCK_CARD_OFFSET = ElementPointOffset.After;
 
 export function hasBlockCardWithNode(node: DOMNode | null) {
     return !!(
