@@ -1,5 +1,11 @@
 {
   "name": "slate-angular",
+  "packageManager": "pnpm@11.29.1",
+  "engines": {
+    "pnpm": ">=11.0.0",
+    "npm": "Please use pnpm instead of npm to install dependencies",
+    "yarn": "Please use pnpm instead of yarn to install dependencies"
+  },
   "workspaces": [
     "packages"
   ],
@@ -8,8 +14,8 @@
     "start": "ng serve demo",
     "build": "ng build slate-angular --configuration production && cpx \"./packages/src/**/*.scss\" ./dist/",
     "build:demo": "ng build demo",
-    "pub": "npm run build && cd dist && npm publish --access public",
-    "pub-next": "npm run build && cd dist && npm publish --tag next --access public",
+    "pub": "pnpm run build && cd dist && npm publish --access public",
+    "pub-next": "pnpm run build && cd dist && npm publish --tag next --access public",
     "patch": "cd packages && npm version patch",
     "minor": "cd packages && npm version minor",
     "major": "cd packages && npm version major",
