@@ -21,5 +21,5 @@ jobs:
                   key: slate-angular-{{ .Branch }}-{{ checksum "pnpm-lock.yaml" }}
                   paths:
                       - '~/.local/share/pnpm/store'
-            - run: pnpm run test --no-watch --no-progress --browsers=ChromeHeadlessCI
-            - run: pnpm run report-coverage
+            - run: npm run test -- --no-watch --no-progress --browsers=ChromeHeadlessCI
+            - run: npm run report-coverage
