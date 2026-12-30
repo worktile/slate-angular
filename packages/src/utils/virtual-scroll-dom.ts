@@ -12,17 +12,17 @@ export interface VirtualScrollHost {
     /** Read live vertical scroll offset in CSS pixels (`container.scrollTop` or `window.scrollY`). */
     getScrollTop(): number;
     /**
-     * Synchronously write vertical scroll offset (`container.scrollTop = next` or `window.scrollTo`),
+     * Synchronously write vertical scroll offset bypassing CSS `scroll-behavior: smooth`,
      * returning the resulting browser-clamped live `scrollTop`.
      */
     setScrollTop(nextScrollTop: number): number;
-    /** Visible height of the scroll viewport (`container.clientHeight` or `window.innerHeight`). */
+    /** Visible height of the scroll viewport excluding horizontal scrollbar (`clientHeight`). */
     getViewportHeight(): number;
     /** Top edge of the scroll viewport's inner clip box in client coordinates (`0` for `Window`). */
     getViewportTop(): number;
     /** Maximum vertical scroll offset currently permitted by the scroll host. */
     getMaxScrollTop(): number;
-    /** Detect whether a primary-button pointer event landed on the host's native scrollbar gutter. */
+    /** Detect whether a primary-button pointer event landed on the host's native scrollbar gutter (LTR & RTL). */
     isPointOnScrollbar(event: MouseEvent): boolean;
     /** Measure a mounted block's vertical bounds relative to the scroll viewport's top edge. */
     measureBlockRectFromViewport(index: number, key: string, nativeElement: HTMLElement | null | undefined): RenderedBlockRect | null;
@@ -72,13 +72,45 @@ const isOverflowScrollableValue = (value: string | null | undefined): boolean =>
     return value === 'auto' || value === 'scroll' || value === 'overlay';
 };
 
-const isIndependentBodyScroller = (body: HTMLElement, doc: Document, win: Window | null): boolean => {
+/**
+ * Per CSS Overflow 3 §3.3, `body` overflow propagates to the root viewport when `documentElement`
+ * has `overflow-x: visible` and `overflow-y: visible` (or in quirks mode where `scrollingElement === body`).
+ */
+const isBodyOverflowPropagatedToViewport = (doc: Document, win: Window | null): boolean => {
     if (!win) {
+        return true;
+    }
+    if (doc.compatMode === 'BackCompat' || doc.scrollingElement === doc.body) {
+        return true;
+    }
+    const htmlStyle = win.getComputedStyle(doc.documentElement);
+    return htmlStyle.overflowX === 'visible' && htmlStyle.overflowY === 'visible';
+};
+
+/**
+ * Determine whether `document.body` acts as its own independent scrollable element rather than
+ * delegating vertical scrolling to `window`.
+ */
+const isIndependentBodyScroller = (body: HTMLElement, doc: Document, win: Window | null): boolean => {
+    if (!win || isBodyOverflowPropagatedToViewport(doc, win)) {
         return false;
     }
-    const htmlOverflowY = win.getComputedStyle(doc.documentElement).overflowY;
-    const bodyOverflowY = win.getComputedStyle(body).overflowY;
-    return (htmlOverflowY === 'hidden' || htmlOverflowY === 'clip') && isOverflowScrollableValue(bodyOverflowY);
+    const bodyStyle = win.getComputedStyle(body);
+    if (!isOverflowScrollableValue(bodyStyle.overflowY)) {
+        return false;
+    }
+    const bodyScrollRange = body.scrollHeight - body.clientHeight;
+    if (bodyScrollRange > 1) {
+        return true;
+    }
+    const rootEl = doc.documentElement;
+    const rootClientHeight = rootEl.clientHeight || win.innerHeight || 0;
+    const rootScrollRange = rootEl.scrollHeight - rootClientHeight;
+    if (rootScrollRange > 1) {
+        // Body expanded with content (auto height) while root holds the scrollable overflow.
+        return false;
+    }
+    return true;
 };
 
 /**
@@ -89,62 +121,96 @@ export const createVirtualScrollHost = (scrollContainer?: HTMLElement | null, wi
     const resolvedWin = scrollContainer?.ownerDocument?.defaultView ?? win ?? (typeof window !== 'undefined' ? window : null);
     const doc = scrollContainer?.ownerDocument ?? resolvedWin?.document ?? (typeof document !== 'undefined' ? document : null);
 
-    const isBodyDelegatingToWindow = !!doc && scrollContainer === doc.body && !isIndependentBodyScroller(doc.body, doc, resolvedWin);
+    const resolveIsWindow = (): boolean => {
+        if (!scrollContainer) {
+            return true;
+        }
+        if (doc && scrollContainer === doc.documentElement) {
+            return true;
+        }
+        if (doc && scrollContainer === doc.body) {
+            return !isIndependentBodyScroller(doc.body, doc, resolvedWin);
+        }
+        return false;
+    };
 
-    const isWindow = !scrollContainer || (!!doc && scrollContainer === doc.documentElement) || isBodyDelegatingToWindow;
-
-    const container = isWindow ? null : scrollContainer!;
+    const getWindowViewportHeight = (): number => {
+        if (doc) {
+            const clientH = doc.compatMode === 'BackCompat' ? doc.body?.clientHeight : doc.documentElement?.clientHeight;
+            if (typeof clientH === 'number' && clientH > 0) {
+                return clientH;
+            }
+        }
+        const innerH = resolvedWin?.innerHeight ?? 0;
+        return Number.isFinite(innerH) && innerH > 0 ? innerH : 0;
+    };
 
     const getScrollTop = (): number => {
-        if (isWindow) {
+        if (resolveIsWindow()) {
             if (!resolvedWin) {
                 return 0;
             }
             const y = resolvedWin.scrollY ?? resolvedWin.pageYOffset ?? doc?.documentElement?.scrollTop ?? 0;
             return Number.isFinite(y) ? y : 0;
         }
-        return Number.isFinite(container!.scrollTop) ? container!.scrollTop : 0;
+        return Number.isFinite(scrollContainer!.scrollTop) ? scrollContainer!.scrollTop : 0;
     };
 
     const getViewportHeight = (): number => {
-        if (isWindow) {
-            const h = resolvedWin?.innerHeight || doc?.documentElement?.clientHeight || 0;
-            return Number.isFinite(h) && h > 0 ? h : 0;
+        if (resolveIsWindow()) {
+            return getWindowViewportHeight();
         }
-        const h = container!.clientHeight || container!.getBoundingClientRect().height || 0;
+        const h = scrollContainer!.clientHeight || scrollContainer!.getBoundingClientRect().height || 0;
         return Number.isFinite(h) && h > 0 ? h : 0;
     };
 
     const getViewportTop = (): number => {
-        if (isWindow) {
+        if (resolveIsWindow()) {
             return 0;
         }
-        const rectTop = container!.getBoundingClientRect().top;
-        const borderTop = container!.clientTop || 0;
+        const rectTop = scrollContainer!.getBoundingClientRect().top;
+        const borderTop = scrollContainer!.clientTop || 0;
         return (Number.isFinite(rectTop) ? rectTop : 0) + borderTop;
     };
 
     const setScrollTop = (nextScrollTop: number): number => {
         const clamped = Math.max(0, Number.isFinite(nextScrollTop) ? nextScrollTop : 0);
-        if (isWindow) {
+        if (resolveIsWindow()) {
             if (resolvedWin) {
                 const currentX = resolvedWin.scrollX ?? resolvedWin.pageXOffset ?? 0;
-                resolvedWin.scrollTo(currentX, clamped);
+                if (typeof resolvedWin.scrollTo === 'function') {
+                    resolvedWin.scrollTo({
+                        left: currentX,
+                        top: clamped,
+                        behavior: 'instant' as ScrollBehavior
+                    });
+                }
             }
             return getScrollTop();
         }
-        container!.scrollTop = clamped;
+
+        const container = scrollContainer!;
+        if (typeof container.scrollTo === 'function') {
+            container.scrollTo({
+                left: container.scrollLeft,
+                top: clamped,
+                behavior: 'instant' as ScrollBehavior
+            });
+        } else {
+            container.scrollTop = clamped;
+        }
         return getScrollTop();
     };
 
     const getMaxScrollTop = (): number => {
-        if (isWindow) {
+        if (resolveIsWindow()) {
             const scrollEl = (doc?.scrollingElement as HTMLElement | null) ?? doc?.documentElement;
             const scrollHeight = scrollEl?.scrollHeight ?? 0;
-            return Math.max(0, scrollHeight - getViewportHeight());
+            return Math.max(0, scrollHeight - getWindowViewportHeight());
         }
-        const clientHeight = container!.clientHeight || getViewportHeight();
-        return Math.max(0, container!.scrollHeight - clientHeight);
+        const container = scrollContainer!;
+        const clientHeight = container.clientHeight || getViewportHeight();
+        return Math.max(0, container.scrollHeight - clientHeight);
     };
 
     const isPointOnScrollbar = (event: MouseEvent): boolean => {
@@ -152,14 +218,14 @@ export const createVirtualScrollHost = (scrollContainer?: HTMLElement | null, wi
             return false;
         }
 
-        if (isWindow) {
+        if (resolveIsWindow()) {
             const target = event.target as Node | null;
             if (target && target !== doc && target !== doc?.documentElement && target !== doc?.body) {
                 return false;
             }
             const clientWidth = doc?.documentElement?.clientWidth ?? 0;
             const innerWidth = resolvedWin?.innerWidth ?? 0;
-            const clientHeight = doc?.documentElement?.clientHeight ?? 0;
+            const clientHeight = getWindowViewportHeight();
             const innerHeight = resolvedWin?.innerHeight ?? 0;
 
             const onVertical =
@@ -181,25 +247,38 @@ export const createVirtualScrollHost = (scrollContainer?: HTMLElement | null, wi
             return onVertical || onHorizontal;
         }
 
+        const container = scrollContainer;
         if (!container || event.target !== container) {
             return false;
         }
 
         const rect = container.getBoundingClientRect();
         const style = resolvedWin ? resolvedWin.getComputedStyle(container) : null;
+        const borderLeft = parseCssPixels(style?.borderLeftWidth);
         const borderRight = parseCssPixels(style?.borderRightWidth);
         const borderBottom = parseCssPixels(style?.borderBottomWidth);
 
-        const innerLeft = rect.left + (container.clientLeft || 0);
+        const clientLeft = container.clientLeft || 0;
+        const innerLeft = rect.left + clientLeft;
         const innerTop = rect.top + (container.clientTop || 0);
+        const innerLeftBorderEdge = rect.left + borderLeft;
         const innerRightEdge = rect.right - borderRight;
         const innerBottomEdge = rect.bottom - borderBottom;
         const clientWidth = container.clientWidth;
         const clientHeight = container.clientHeight;
 
-        const hasVerticalGutter = clientWidth > 0 && innerRightEdge - (innerLeft + clientWidth) > 0.5;
-        const onVertical =
-            hasVerticalGutter &&
+        // In RTL (`direction: rtl`), browsers place the vertical scrollbar on the left, increasing `clientLeft` beyond `borderLeftWidth`.
+        const hasLeftVerticalGutter = clientWidth > 0 && clientLeft - borderLeft > 0.5;
+        const onLeftVertical =
+            hasLeftVerticalGutter &&
+            event.clientX >= innerLeftBorderEdge &&
+            event.clientX <= innerLeft &&
+            event.clientY >= innerTop &&
+            event.clientY <= innerBottomEdge;
+
+        const hasRightVerticalGutter = clientWidth > 0 && innerRightEdge - (innerLeft + clientWidth) > 0.5;
+        const onRightVertical =
+            hasRightVerticalGutter &&
             event.clientX >= innerLeft + clientWidth &&
             event.clientX <= innerRightEdge &&
             event.clientY >= innerTop &&
@@ -210,10 +289,10 @@ export const createVirtualScrollHost = (scrollContainer?: HTMLElement | null, wi
             hasHorizontalGutter &&
             event.clientY >= innerTop + clientHeight &&
             event.clientY <= innerBottomEdge &&
-            event.clientX >= innerLeft &&
+            event.clientX >= innerLeftBorderEdge &&
             event.clientX <= innerRightEdge;
 
-        return onVertical || onHorizontal;
+        return onLeftVertical || onRightVertical || onHorizontal;
     };
 
     const measureBlockRectFromViewport = (
@@ -235,12 +314,16 @@ export const createVirtualScrollHost = (scrollContainer?: HTMLElement | null, wi
         };
     };
 
-    const anchorStyleElement = isWindow ? ((doc?.scrollingElement as HTMLElement | null) ?? doc?.documentElement ?? null) : container;
-
     return {
-        isWindow,
-        eventTarget: isWindow ? resolvedWin : container,
-        anchorStyleElement,
+        get isWindow() {
+            return resolveIsWindow();
+        },
+        get eventTarget() {
+            return resolveIsWindow() ? resolvedWin : scrollContainer!;
+        },
+        get anchorStyleElement() {
+            return resolveIsWindow() ? ((doc?.scrollingElement as HTMLElement | null) ?? doc?.documentElement ?? null) : scrollContainer!;
+        },
         getScrollTop,
         setScrollTop,
         getViewportHeight,

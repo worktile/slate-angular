@@ -84,7 +84,6 @@ describe('virtual-scroll-dom', () => {
             expect(calcHeightByElement(editor, slateEl)).toBeUndefined();
             expect(getCachedHeightByElement(editor, slateEl)).toBeNull();
 
-            // Once mounted into live DOM, calcHeightByElement measures and caches accurately
             detached.style.marginBottom = '8px';
             sandbox.appendChild(detached);
             expect(calcHeightByElement(editor, slateEl)).toBe(88);
@@ -102,10 +101,10 @@ describe('virtual-scroll-dom', () => {
     });
 
     describe('createVirtualScrollHost (HTMLElement container mode)', () => {
-        it('should accurately read/write scrollTop, viewport bounds with borders, maxScrollTop, and scrollbar hit-testing', () => {
+        it('should accurately read/write scrollTop, viewport bounds with borders, maxScrollTop, and LTR/RTL scrollbar hit-testing', () => {
             const styleEl = document.createElement('style');
             styleEl.textContent = `
-                .vs-test-scroller::-webkit-scrollbar { width: 14px; height: 14px; }
+                .vs-test-scroller::-webkit-scrollbar { width: 15px; height: 15px; }
                 .vs-test-scroller::-webkit-scrollbar-thumb { background: #999; }
             `;
             sandbox.appendChild(styleEl);
@@ -141,12 +140,10 @@ describe('virtual-scroll-dom', () => {
             expect(host.isWindow).toBeFalse();
             expect(host.eventTarget).toBe(container);
             expect(host.anchorStyleElement).toBe(container);
-            // Top border is 4px, container fixed at top: 60px -> inner viewport top is 64px
             expect(host.getViewportTop()).toBe(64);
             expect(host.getViewportHeight()).toBe(container.clientHeight);
             expect(host.getMaxScrollTop()).toBe(container.scrollHeight - container.clientHeight);
 
-            // Initial block rect relative to container's inner viewport top (64px)
             const initialRect = host.measureBlockRectFromViewport(1, 'k1', targetBlock);
             expect(initialRect).toEqual({
                 key: 'k1',
@@ -155,28 +152,26 @@ describe('virtual-scroll-dom', () => {
                 offsetBottomFromViewport: 160
             });
 
-            // Scroll read/write & clamping
             expect(host.setScrollTop(350)).toBe(350);
             expect(host.getScrollTop()).toBe(350);
             expect(host.setScrollTop(-40)).toBe(0);
             const maxScroll = host.getMaxScrollTop();
             expect(host.setScrollTop(99999)).toBe(maxScroll);
 
-            // Scrollbar hit-testing:
-            // Inner content X spans [24, 24 + container.clientWidth), vertical scrollbar gutter spans [24 + clientWidth, 316]
-            const gutterX = 24 + container.clientWidth + 4;
-            const onScrollbarEvent = new MouseEvent('mousedown', {
+            // LTR scrollbar hit-testing (right gutter)
+            const rightGutterX = 24 + container.clientWidth + 4;
+            const onRightScrollbarEvent = new MouseEvent('mousedown', {
                 button: 0,
-                clientX: gutterX,
+                clientX: rightGutterX,
                 clientY: 120
             });
-            Object.defineProperty(onScrollbarEvent, 'target', { value: container });
-            expect(host.isPointOnScrollbar(onScrollbarEvent)).toBeTrue();
+            Object.defineProperty(onRightScrollbarEvent, 'target', { value: container });
+            expect(host.isPointOnScrollbar(onRightScrollbarEvent)).toBeTrue();
 
             // Right-click on scrollbar -> false
             const rightClickEvent = new MouseEvent('mousedown', {
                 button: 2,
-                clientX: gutterX,
+                clientX: rightGutterX,
                 clientY: 120
             });
             Object.defineProperty(rightClickEvent, 'target', { value: container });
@@ -191,15 +186,56 @@ describe('virtual-scroll-dom', () => {
             Object.defineProperty(contentClickEvent, 'target', { value: targetBlock });
             expect(host.isPointOnScrollbar(contentClickEvent)).toBeFalse();
 
+            // RTL scrollbar hit-testing: vertical scrollbar moves to left [left + 4px border, left + clientLeft (19px)]
+            container.style.direction = 'rtl';
+            expect(container.clientLeft).toBeGreaterThan(4);
+            const onLeftRtlScrollbarEvent = new MouseEvent('mousedown', {
+                button: 0,
+                clientX: 20 + 7, // 7px from container left edge -> inside [24, 39] left scrollbar gutter
+                clientY: 120
+            });
+            Object.defineProperty(onLeftRtlScrollbarEvent, 'target', { value: container });
+            expect(host.isPointOnScrollbar(onLeftRtlScrollbarEvent)).toBeTrue();
+
+            // Left border click (outside left scrollbar gutter, 2px from container left edge) -> false
+            const onLeftBorderEvent = new MouseEvent('mousedown', {
+                button: 0,
+                clientX: 20 + 2,
+                clientY: 120
+            });
+            Object.defineProperty(onLeftBorderEvent, 'target', { value: container });
+            expect(host.isPointOnScrollbar(onLeftBorderEvent)).toBeFalse();
+
             // Container WITHOUT scrollbar (overflow: hidden): clicking its right border must NOT count as scrollbar
+            container.style.direction = 'ltr';
             container.style.overflowY = 'hidden';
             const borderClickEvent = new MouseEvent('mousedown', {
                 button: 0,
-                clientX: 318, // inside 4px right border [316, 320]
+                clientX: 318,
                 clientY: 120
             });
             Object.defineProperty(borderClickEvent, 'target', { value: container });
             expect(host.isPointOnScrollbar(borderClickEvent)).toBeFalse();
+        });
+
+        it('should bypass CSS scroll-behavior: smooth and read back updated scrollTop synchronously on container', () => {
+            const container = document.createElement('div');
+            Object.assign(container.style, {
+                width: '300px',
+                height: '200px',
+                overflowY: 'auto',
+                scrollBehavior: 'smooth'
+            });
+            const content = document.createElement('div');
+            content.style.height = '1500px';
+            container.appendChild(content);
+            sandbox.appendChild(container);
+
+            const host = createVirtualScrollHost(container);
+            host.setScrollTop(0);
+            container.scrollLeft = 0;
+            expect(host.setScrollTop(300)).toBe(300);
+            expect(container.scrollTop).toBe(300);
         });
     });
 
@@ -216,7 +252,7 @@ describe('virtual-scroll-dom', () => {
             sandbox.appendChild(iframe);
         });
 
-        it('should read/write window.scrollY and compute invariant calcBusinessTop even when config.scrollTop is stale', () => {
+        it('should read/write window.scrollY synchronously even under scroll-behavior: smooth and preserve horizontal offset', () => {
             const iframeWin = iframe.contentWindow!;
             const iframeDoc = iframe.contentDocument!;
             iframeDoc.open();
@@ -224,14 +260,15 @@ describe('virtual-scroll-dom', () => {
                 <html>
                 <head>
                     <style>
-                        html, body { margin: 0; padding: 0; }
+                        html { margin: 0; padding: 0; scroll-behavior: smooth; }
+                        body { margin: 0; padding: 0; }
                         ::-webkit-scrollbar { width: 14px; height: 14px; }
                     </style>
                 </head>
                 <body>
                     <div id="page-header" style="height: 135.4px;"></div>
-                    <div id="editable" data-slate-editor="true" style="border-top: 2px solid #ccc; padding-top: 28px;">
-                        <div style="height: 2000px;"></div>
+                    <div id="editable" data-slate-editor="true" style="border-top: 2px solid #ccc; padding-top: 28px; width: 1200px;">
+                        <div style="height: 1500px;"></div>
                     </div>
                 </body>
                 </html>`);
@@ -239,7 +276,6 @@ describe('virtual-scroll-dom', () => {
 
             const editableEl = iframeDoc.getElementById('editable') as HTMLElement;
 
-            // Both omitted scrollContainer, documentElement, and non-independent body resolve to Window mode
             const windowHost = createVirtualScrollHost(null, iframeWin);
             const docElHost = createVirtualScrollHost(iframeDoc.documentElement, iframeWin);
             const bodyHost = createVirtualScrollHost(iframeDoc.body, iframeWin);
@@ -247,8 +283,24 @@ describe('virtual-scroll-dom', () => {
             expect(docElHost.isWindow).toBeTrue();
             expect(bodyHost.isWindow).toBeTrue();
             expect(windowHost.getViewportTop()).toBe(0);
-            expect(windowHost.getViewportHeight()).toBe(250);
 
+            // With 1200px width inside 400px iframe and 14px horizontal scrollbar, visible clientHeight is 250 - 14 = 236
+            expect(windowHost.getViewportHeight()).toBe(iframeDoc.documentElement.clientHeight);
+            expect(windowHost.getViewportHeight()).toBe(236);
+
+            // Scroll horizontally first and verify setScrollTop preserves scrollX AND jumps synchronously despite scroll-behavior: smooth
+            iframeWin.scrollTo({ left: 120, top: 0, behavior: 'instant' as ScrollBehavior });
+            expect(windowHost.setScrollTop(300)).toBe(300);
+            expect(iframeWin.scrollY).toBe(300);
+            expect(iframeWin.scrollX).toBe(120);
+
+            // Verify getMaxScrollTop exactly matches browser's clamped max scrollY when horizontal scrollbar is present
+            const expectedMaxScroll = windowHost.getMaxScrollTop();
+            expect(windowHost.setScrollTop(99999)).toBe(expectedMaxScroll);
+            expect(iframeWin.scrollY).toBe(expectedMaxScroll);
+
+            // Verify calcBusinessTop invariance before & after .virtual-top-height and across window scroll
+            windowHost.setScrollTop(0);
             const editor = withAngular(createEditor());
             EDITOR_TO_WINDOW.set(editor, iframeWin);
             EDITOR_TO_ELEMENT.set(editor, editableEl);
@@ -259,8 +311,7 @@ describe('virtual-scroll-dom', () => {
                 scrollContainer: null
             });
 
-            expect(getViewportHeight(editor)).toBe(250);
-            // Before .virtual-top-height exists: 135.4 (header) + 2 (border-top) + 28 (padding-top) = 165.4
+            expect(getViewportHeight(editor)).toBe(236);
             expect(calcBusinessTop(editor)).toBe(165.4);
 
             const virtualTopEl = iframeDoc.createElement('div');
@@ -268,11 +319,8 @@ describe('virtual-scroll-dom', () => {
             editableEl.prepend(virtualTopEl);
             expect(calcBusinessTop(editor)).toBe(165.4);
 
-            // Scroll the window directly while leaving virtualScrollConfig.scrollTop stale at 0:
-            // calcBusinessTop must still compute the exact invariant 165.4px!
             const host = resolveVirtualScrollHost(editor);
             expect(host.setScrollTop(420)).toBe(420);
-            expect(iframeWin.scrollY).toBe(420);
             expect(calcBusinessTop(editor)).toBe(165.4);
 
             // Window scrollbar gutter hit-testing
@@ -294,7 +342,57 @@ describe('virtual-scroll-dom', () => {
             expect(windowHost.isPointOnScrollbar(childAtEdgeClick)).toBeFalse();
         });
 
-        it('should treat document.body as a dedicated HTMLElement scroller when html is overflow:hidden and body is overflow-y:auto', () => {
+        it('should select body when html is overflow:auto and body has constrained height:250px; overflow-y:auto', () => {
+            const iframeWin = iframe.contentWindow!;
+            const iframeDoc = iframe.contentDocument!;
+            iframeDoc.open();
+            iframeDoc.write(`<!DOCTYPE html>
+                <html>
+                <head>
+                    <style>
+                        html { margin: 0; overflow: auto; }
+                        body { margin: 0; height: 250px; overflow-y: auto; }
+                    </style>
+                </head>
+                <body>
+                    <div style="height: 1500px;"></div>
+                </body>
+                </html>`);
+            iframeDoc.close();
+
+            const bodyHost = createVirtualScrollHost(iframeDoc.body, iframeWin);
+            expect(bodyHost.isWindow).toBeFalse();
+            expect(bodyHost.eventTarget).toBe(iframeDoc.body);
+            expect(bodyHost.setScrollTop(300)).toBe(300);
+            expect(iframeDoc.body.scrollTop).toBe(300);
+        });
+
+        it('should delegate to window when html is overflow:hidden and body has unconstrained auto height with overflow-y:auto', () => {
+            const iframeWin = iframe.contentWindow!;
+            const iframeDoc = iframe.contentDocument!;
+            iframeDoc.open();
+            iframeDoc.write(`<!DOCTYPE html>
+                <html>
+                <head>
+                    <style>
+                        html { margin: 0; overflow: hidden; }
+                        body { margin: 0; overflow-y: auto; }
+                    </style>
+                </head>
+                <body>
+                    <div style="height: 1500px;"></div>
+                </body>
+                </html>`);
+            iframeDoc.close();
+
+            const bodyHost = createVirtualScrollHost(iframeDoc.body, iframeWin);
+            expect(bodyHost.isWindow).toBeTrue();
+            expect(bodyHost.eventTarget).toBe(iframeWin);
+            expect(bodyHost.setScrollTop(300)).toBe(300);
+            expect(iframeWin.scrollY).toBe(300);
+        });
+
+        it('should select body when html is overflow:hidden and body has constrained height:250px; overflow-y:auto', () => {
             const iframeWin = iframe.contentWindow!;
             const iframeDoc = iframe.contentDocument!;
             iframeDoc.open();
