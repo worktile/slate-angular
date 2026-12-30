@@ -22,8 +22,6 @@ export interface SlateChildrenContext {
 export interface SlateElementContext<T extends Element = Element> {
     element: T;
     selection: Range | null;
-    /** Ancestors forward a whole-element selection here. The target sets null to stop it. */
-    childrenSelection?: Range | null;
     decorations: Range[];
     attributes: SlateElementAttributes;
     contentEditable?: boolean;

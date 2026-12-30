@@ -2,9 +2,8 @@ import { ComponentFixture, fakeAsync, flush, TestBed } from '@angular/core/testi
 import { By } from '@angular/platform-browser';
 import { AngularEditor, getClipboardFromHTMLText } from 'slate-angular';
 import { AdvancedEditableComponent, configureBasicEditableTestingModule, dispatchFakeEvent } from '../../testing';
-import { Editor, Element, Range, Transforms } from 'slate';
-import { withHistory } from 'slate-history';
-import { IS_ANDROID, IS_APPLE } from '../../utils/environment';
+import { Editor, Range, Transforms } from 'slate';
+import { IS_ANDROID } from '../../utils/environment';
 
 describe('Editable Component', () => {
     let component: AdvancedEditableComponent;
@@ -27,14 +26,6 @@ describe('Editable Component', () => {
         return { editor, host };
     }
 
-    const dispatchClipboardEvent = (type: 'copy' | 'cut', target: EventTarget) => {
-        const clipboardData = new DataTransfer();
-        const event = new Event(type, { bubbles: true, cancelable: true }) as ClipboardEvent;
-        Object.defineProperty(event, 'clipboardData', { value: clipboardData });
-        target.dispatchEvent(event);
-        return { event, clipboardData };
-    };
-
     function startComposition() {
         const { editor, host } = renderText();
         Transforms.select(editor, { path: [0, 0], offset: 5 });
@@ -52,230 +43,6 @@ describe('Editable Component', () => {
         }
         return event;
     }
-
-    it('does not activate or retain a whole-element selection in read-only mode', fakeAsync(() => {
-        const { editor } = renderText();
-        editor.isSelectableElement = () => true;
-        expect(AngularEditor.selectElement(editor, [0])).toBeTrue();
-        flush();
-        component.readonly = true;
-        fixture.detectChanges();
-        flush();
-        expect(AngularEditor.isElementSelected(editor)).toBeFalse();
-        expect(AngularEditor.selectElement(editor, [0])).toBeFalse();
-
-        component.readonly = false;
-        fixture.detectChanges();
-        flush();
-        expect(AngularEditor.isElementSelected(editor)).toBeFalse();
-    }));
-
-    describe('whole-element copy, cut and drag', () => {
-        function selectBlock() {
-            component.value = [
-                { type: 'paragraph', children: [{ text: 'before' }] },
-                {
-                    type: 'block-quote',
-                    children: [
-                        { type: 'paragraph', children: [{ text: '<body>' }] },
-                        { type: 'paragraph', children: [{ text: 'more' }] }
-                    ]
-                }
-            ];
-            fixture.detectChanges();
-            flush();
-            const editor = component.editor;
-            const block = editor.children[1];
-            const header = document.createElement('div');
-            header.contentEditable = 'false';
-            header.textContent = 'Header controls';
-            AngularEditor.toDOMNode(editor, block).prepend(header);
-            editor.isSelectableElement = element => element === block;
-            expect(AngularEditor.selectElement(editor, [1])).toBeTrue();
-            flush();
-            return { editor, host: AngularEditor.toDOMNode(editor, editor), header };
-        }
-
-        it('copies the complete block without header controls and cuts it in one undo step', fakeAsync(() => {
-            const { editor, host } = selectBlock();
-            const history = withHistory(editor);
-            const { children } = editor;
-            const deleteCutData = spyOn(editor, 'deleteCutData').and.callThrough();
-            for (const type of ['copy', 'cut'] as const) {
-                const { event, clipboardData } = dispatchClipboardEvent(type, host);
-                flush();
-                expect(event.defaultPrevented).toBeTrue();
-                expect(clipboardData.getData('text/plain')).toBe('<body>\nmore');
-                const html = clipboardData.getData('text/html');
-                expect(html).not.toContain('Header controls');
-                expect(html).toContain('&lt;body&gt;');
-                expect(getClipboardFromHTMLText(html)?.elements).toEqual([children[1] as Element]);
-                expect(editor.children).toEqual(type === 'copy' ? children : [children[0]]);
-            }
-            expect(deleteCutData).toHaveBeenCalledTimes(1);
-            history.undo();
-            flush();
-            expect(editor.children).toEqual(children);
-        }));
-
-        it('uses the host fragment for both clipboard formats', fakeAsync(() => {
-            const { editor, host } = selectBlock();
-            const fragment: Element[] = [{ type: 'paragraph', children: [{ text: 'cleaned' }] }];
-            spyOn(editor, 'getFragment').and.returnValue(fragment);
-            const { clipboardData } = dispatchClipboardEvent('copy', host);
-            expect(clipboardData.getData('text/plain')).toBe('cleaned');
-            expect(getClipboardFromHTMLText(clipboardData.getData('text/html'))?.elements).toEqual(fragment);
-            flush();
-        }));
-
-        it('keeps the selected block when the host returns an empty fragment on cut', fakeAsync(() => {
-            const { editor, host } = selectBlock();
-            const { children } = editor;
-            spyOn(editor, 'getFragment').and.returnValue([]);
-            const { clipboardData } = dispatchClipboardEvent('cut', host);
-            flush();
-            expect(clipboardData.types.length).toBe(0);
-            expect(editor.children).toBe(children);
-        }));
-
-        it('keeps the block when a cut has only an asynchronous clipboard fallback', fakeAsync(() => {
-            const { editor, host } = selectBlock();
-            const { children } = editor;
-            const clipboard = jasmine.createSpyObj<Clipboard>('clipboard', ['writeText']);
-            clipboard.writeText.and.resolveTo();
-            spyOnProperty(navigator, 'clipboard', 'get').and.returnValue(clipboard);
-            host.dispatchEvent(new ClipboardEvent('cut', { bubbles: true, cancelable: true }));
-            flush();
-            const html = clipboard.writeText.calls.mostRecent().args[0];
-            expect(getClipboardFromHTMLText(html)?.elements).toEqual([children[1] as Element]);
-            expect(editor.children).toBe(children);
-        }));
-
-        it('does not delete a different selection made during serialization', fakeAsync(() => {
-            const { editor, host } = selectBlock();
-            const { children, setFragmentData } = editor;
-            editor.setFragmentData = (data, origin) => {
-                setFragmentData(data, origin);
-                Transforms.select(editor, Editor.range(editor, [0]));
-            };
-            const { clipboardData } = dispatchClipboardEvent('cut', host);
-            flush();
-            expect(clipboardData.getData('text/plain')).toBe('<body>\nmore');
-            expect(editor.children).toBe(children);
-        }));
-
-        it('respects copy and cut cancelled by a capturing listener', fakeAsync(() => {
-            const { editor, host } = selectBlock();
-            const { children } = editor;
-            for (const type of ['copy', 'cut'] as const) {
-                host.addEventListener(type, event => event.preventDefault(), { capture: true, once: true });
-                expect(dispatchClipboardEvent(type, host).clipboardData.types.length).toBe(0);
-            }
-            flush();
-            expect(editor.children).toBe(children);
-        }));
-
-        it('keeps the block when text from its header input is dropped into another paragraph', fakeAsync(() => {
-            const { editor, host, header } = selectBlock();
-            const block = editor.children[1];
-            const input = header.appendChild(document.createElement('input'));
-            input.value = 'notes';
-            input.focus();
-            input.select();
-
-            const dataTransfer = new DataTransfer();
-            dataTransfer.setData('text/plain', input.value);
-            input.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer }));
-            spyOn(AngularEditor, 'findEventRange').and.returnValue(Editor.range(editor, Editor.end(editor, [0])));
-            host.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
-            flush();
-
-            expect(Editor.string(editor, [0])).toBe('beforenotes');
-            expect(editor.children[1]).toBe(block);
-        }));
-
-        it('leaves copy and cut inside a header input to the browser', fakeAsync(() => {
-            const { editor, header } = selectBlock();
-            const input = header.appendChild(document.createElement('input'));
-            input.value = 'header';
-            input.focus();
-            input.select();
-            const { children } = editor;
-            expect(dispatchClipboardEvent('copy', input).event.defaultPrevented).toBeFalse();
-            expect(dispatchClipboardEvent('cut', input).event.defaultPrevented).toBeFalse();
-            flush();
-            expect(editor.children).toBe(children);
-        }));
-    });
-
-    it('moves selected text when dropped elsewhere in the editor', fakeAsync(() => {
-        spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({} as Clipboard);
-        const { editor, host } = renderText();
-        Transforms.select(editor, { anchor: Editor.start(editor, [0]), focus: { path: [0, 0], offset: 5 } });
-        flush();
-
-        const dataTransfer = new DataTransfer();
-        host.querySelector('[data-slate-string]')!.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer }));
-        spyOn(AngularEditor, 'findEventRange').and.returnValue(Editor.range(editor, Editor.end(editor, [0])));
-        host.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
-        flush();
-
-        expect(Editor.string(editor, [0])).toBe(' worldhello');
-    }));
-
-    it('routes whole-element deletions through their normal commands', fakeAsync(() => {
-        const { editor, host } = renderText();
-        const backward = spyOn(editor, 'deleteBackward');
-        const forward = spyOn(editor, 'deleteForward');
-        const fragment = spyOn(editor, 'deleteFragment');
-        Transforms.select(editor, { path: [0], offset: -3 });
-        flush();
-
-        host.dispatchEvent(safariInput('beforeinput', 'deleteContentBackward'));
-        expect(backward).toHaveBeenCalledOnceWith('character');
-        host.dispatchEvent(safariInput('beforeinput', 'deleteContentForward'));
-        expect(forward).toHaveBeenCalledOnceWith('character');
-        host.dispatchEvent(safariInput('beforeinput', 'deleteByCut'));
-        host.dispatchEvent(safariInput('beforeinput', 'deleteByDrag'));
-        expect(fragment).toHaveBeenCalledTimes(2);
-    }));
-
-    it('keeps the selected element intact during composition cleanup and backspace', fakeAsync(() => {
-        const { editor, host } = renderText();
-        Transforms.select(editor, { path: [0], offset: -3 });
-        flush();
-        const { children } = editor;
-        host.dispatchEvent(safariInput('beforeinput', 'deleteByComposition'));
-        host.dispatchEvent(new InputEvent('beforeinput', { inputType: 'deleteContentBackward', isComposing: true, bubbles: true }));
-        flush();
-        expect(editor.children).toBe(children);
-    }));
-
-    it('does not transfer a whole-element selection to a replacement at the same path', fakeAsync(() => {
-        const { editor } = renderText();
-        Transforms.select(editor, { path: [0], offset: -3 });
-        flush();
-        component.editableComponent.writeValue([{ type: 'paragraph', children: [{ text: 'replacement' }] }]);
-        expect(editor.selection).toBeNull();
-        Editor.deleteBackward(editor);
-        flush();
-        expect(Editor.string(editor, [])).toBe('replacement');
-    }));
-
-    it('allows keyboard undo after deleting the only element', fakeAsync(() => {
-        const { editor, host } = renderText();
-        withHistory(editor);
-        const { children } = editor;
-        Transforms.select(editor, { path: [0], offset: -3 });
-        Editor.deleteForward(editor);
-        flush();
-        expect(editor.children).toEqual([]);
-        const undo = new KeyboardEvent('keydown', { key: 'z', metaKey: IS_APPLE, ctrlKey: !IS_APPLE, bubbles: true, cancelable: true });
-        host.dispatchEvent(undo);
-        flush();
-        expect(undo.defaultPrevented).toBeTrue();
-        expect(editor.children).toEqual(children);
-    }));
 
     it('should discard interrupted composition and resume typing at the next click', fakeAsync(() => {
         component.decorate = ([, path]) =>
@@ -1014,6 +781,14 @@ describe('Editable Component', () => {
             fixture.detectChanges();
             flush();
             fixture.detectChanges();
+        };
+
+        const dispatchClipboardEvent = (type: 'copy' | 'cut', target: EventTarget) => {
+            const clipboardData = new DataTransfer();
+            const event = new Event(type, { bubbles: true, cancelable: true }) as ClipboardEvent;
+            Object.defineProperty(event, 'clipboardData', { value: clipboardData });
+            target.dispatchEvent(event);
+            return { event, clipboardData };
         };
 
         afterEach(() => {
