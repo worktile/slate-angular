@@ -5,6 +5,7 @@ import {
     computeAnchorScrollAdjustment,
     createScrollEchoGuard,
     expandRangeForFloatingGroups,
+    projectAnchorOffsetForScroll,
     RenderedBlockRect,
     resolveSelectionPinRange,
     selectVisualAnchor
@@ -55,61 +56,172 @@ describe('virtual-scroll-math', () => {
             focus: { path: [focusBlock, 0], offset: 2 }
         });
 
-        it('should NOT pin a normal collapsed caret during scrolling so top blocks can unmount', () => {
-            const pin = resolveSelectionPinRange({
-                selection: collapsedAt(1),
-                previousRenderedIndices: [0, 1, 2, 3, 4],
-                totalCount: 500,
-                pinCollapsedSelection: false
-            });
+        it('should NOT pin collapsed or stationary expanded selections during normal scrolling', () => {
+            expect(
+                resolveSelectionPinRange({
+                    selection: collapsedAt(1),
+                    previousRenderedIndices: [0, 1, 2, 3, 4],
+                    totalCount: 500
+                })
+            ).toBeNull();
 
-            expect(pin).toBeNull();
+            expect(
+                resolveSelectionPinRange({
+                    selection: rangeBetween(1, 3),
+                    previousRenderedIndices: [0, 1, 2, 3, 4],
+                    totalCount: 500,
+                    isDraggingSelection: false,
+                    isComposing: false
+                })
+            ).toBeNull();
         });
 
-        it('should pin a collapsed caret when pointer drag or IME composition is active', () => {
-            const pin = resolveSelectionPinRange({
-                selection: collapsedAt(3),
-                previousRenderedIndices: [0, 1, 2, 3, 4],
-                totalCount: 500,
-                pinCollapsedSelection: true
-            });
+        it('should pin anchor during active pointer drag and focus/anchor during IME composition', () => {
+            expect(
+                resolveSelectionPinRange({
+                    selection: collapsedAt(3),
+                    previousRenderedIndices: [0, 1, 2, 3, 4],
+                    totalCount: 500,
+                    isDraggingSelection: true
+                })
+            ).toEqual({ startIndex: 3, endIndex: 3 });
 
-            expect(pin).toEqual({ startIndex: 3, endIndex: 3 });
+            expect(
+                resolveSelectionPinRange({
+                    selection: rangeBetween(2, 4),
+                    previousRenderedIndices: [0, 1, 2, 3, 4],
+                    totalCount: 500,
+                    isComposing: true
+                })
+            ).toEqual({ startIndex: 2, endIndex: 4 });
         });
 
-        it('should preserve anchor across multi-screen forward and backward drag selections', () => {
-            // Frame 1: user started dragging at block 3 while [0..20] was mounted, now at block 25
-            const forwardFrame1 = resolveSelectionPinRange({
-                selection: rangeBetween(3, 20),
-                previousRenderedIndices: Array.from({ length: 21 }, (_, i) => i),
-                totalCount: 200
+        it('should NOT snowball mounted blocks when scrolling round-trip after full selection (Cmd+A)', () => {
+            const count = 1000;
+            const visibleStates = Array.from({ length: count }, () => true);
+            const snap = buildVirtualHeights({
+                count,
+                visibleStates,
+                getCachedHeight: () => null,
+                getRoughHeight: () => 50
             });
-            expect(forwardFrame1).toEqual({ startIndex: 3, endIndex: 20 });
+            const fullSelection = rangeBetween(0, 999);
+            const scrollSequence = [0, 500, 5000, 49700, 0];
+            let previousRenderedIndices: number[] = [];
+            const mountedCounts: number[] = [];
 
-            // Backward drag: user started at block 90 while [75..95] was mounted, dragging up to block 75
-            const backwardFrame1 = resolveSelectionPinRange({
-                selection: rangeBetween(90, 75),
-                previousRenderedIndices: Array.from({ length: 21 }, (_, i) => 75 + i),
-                totalCount: 200
-            });
-            expect(backwardFrame1).toEqual({ startIndex: 75, endIndex: 90 });
+            for (const scrollTop of scrollSequence) {
+                const pin = resolveSelectionPinRange({
+                    selection: fullSelection,
+                    previousRenderedIndices,
+                    totalCount: count,
+                    isDraggingSelection: false
+                });
+                const win = calculateViewportWindow({
+                    scrollTop,
+                    businessTop: 0,
+                    viewportHeight: 300,
+                    overscanPx: 300,
+                    heights: snap.heights,
+                    accumulatedHeights: snap.accumulatedHeights,
+                    visibleStates,
+                    selectionPinRange: pin
+                });
+                previousRenderedIndices = win.indices;
+                mountedCounts.push(win.indices.length);
+            }
+
+            // Viewport (300px = 6 blocks) + overscan (300px = 6 blocks each side): never exceeds 18 blocks!
+            expect(mountedCounts).toEqual([12, 18, 18, 12, 12]);
         });
 
-        it('should clamp full-document selection (Cmd+A) to previously rendered bounds without mounting all blocks', () => {
-            const pin = resolveSelectionPinRange({
-                selection: rangeBetween(0, 999),
-                previousRenderedIndices: [50, 51, 52, 53, 54, 55],
-                totalCount: 1000
+        it('should keep drag anchor alive across multi-frame drag-scroll, shrink when dragging back, and release on mouseup', () => {
+            const count = 200;
+            const visibleStates = Array.from({ length: count }, () => true);
+            const snap = buildVirtualHeights({
+                count,
+                visibleStates,
+                getCachedHeight: () => null,
+                getRoughHeight: () => 50
             });
 
-            expect(pin).toEqual({ startIndex: 50, endIndex: 55 });
+            // Frame 0: initial viewport at scrollTop = 0 ([0..11])
+            let prev = calculateViewportWindow({
+                scrollTop: 0,
+                businessTop: 0,
+                viewportHeight: 300,
+                overscanPx: 300,
+                heights: snap.heights,
+                accumulatedHeights: snap.accumulatedHeights,
+                visibleStates
+            }).indices;
+
+            // Frame 1: user holds mouse at block 3 and drags down to scrollTop = 2500 (block 50)
+            const dragDownWin = calculateViewportWindow({
+                scrollTop: 2500,
+                businessTop: 0,
+                viewportHeight: 300,
+                overscanPx: 300,
+                heights: snap.heights,
+                accumulatedHeights: snap.accumulatedHeights,
+                visibleStates,
+                selectionPinRange: resolveSelectionPinRange({
+                    selection: rangeBetween(3, 52),
+                    previousRenderedIndices: prev,
+                    totalCount: count,
+                    isDraggingSelection: true
+                })
+            });
+            expect(dragDownWin.indices[0]).toBe(3);
+            expect(dragDownWin.indices[dragDownWin.indices.length - 1]).toBe(61);
+            prev = dragDownWin.indices;
+
+            // Frame 2: without releasing mouse, user scrolls back up to scrollTop = 500 (block 12) -> bottom unmounts!
+            const dragBackWin = calculateViewportWindow({
+                scrollTop: 500,
+                businessTop: 0,
+                viewportHeight: 300,
+                overscanPx: 300,
+                heights: snap.heights,
+                accumulatedHeights: snap.accumulatedHeights,
+                visibleStates,
+                selectionPinRange: resolveSelectionPinRange({
+                    selection: rangeBetween(3, 12),
+                    previousRenderedIndices: prev,
+                    totalCount: count,
+                    isDraggingSelection: true
+                })
+            });
+            expect(dragBackWin.indices[0]).toBe(3);
+            expect(dragBackWin.indices[dragBackWin.indices.length - 1]).toBe(21);
+            prev = dragBackWin.indices;
+
+            // Frame 3: mouseup (isDraggingSelection = false), user scrolls down to scrollTop = 5000 -> top unmounts!
+            const afterReleaseWin = calculateViewportWindow({
+                scrollTop: 5000,
+                businessTop: 0,
+                viewportHeight: 300,
+                overscanPx: 300,
+                heights: snap.heights,
+                accumulatedHeights: snap.accumulatedHeights,
+                visibleStates,
+                selectionPinRange: resolveSelectionPinRange({
+                    selection: rangeBetween(3, 12),
+                    previousRenderedIndices: prev,
+                    totalCount: count,
+                    isDraggingSelection: false
+                })
+            });
+            expect(afterReleaseWin.indices[0]).toBe(94);
+            expect(afterReleaseWin.indices.length).toBe(18);
         });
 
-        it('should return null when selection lies completely outside previously rendered bounds', () => {
+        it('should return null when active drag anchor is already outside previously rendered bounds', () => {
             const pin = resolveSelectionPinRange({
-                selection: rangeBetween(2, 5),
+                selection: rangeBetween(2, 81),
                 previousRenderedIndices: [80, 81, 82],
-                totalCount: 200
+                totalCount: 200,
+                isDraggingSelection: true
             });
 
             expect(pin).toBeNull();
@@ -138,7 +250,7 @@ describe('virtual-scroll-math', () => {
             });
         });
 
-        it('should return original bounds when isFloating is omitted and skip hidden blocks inside floating runs', () => {
+        it('should backtrack to visible floating host even when range starts or ends on a hidden block', () => {
             const visibleStates = [true, true, false, true, true];
             expect(expandRangeForFloatingGroups(1, 3, visibleStates)).toEqual({ startIndex: 1, endIndex: 3 });
 
@@ -148,9 +260,15 @@ describe('virtual-scroll-math', () => {
                 startIndex: 0,
                 endIndex: 3
             });
-            expect(expandRangeForFloatingGroups(3, 4, visibleStates, isFloating)).toEqual({
+            // Starting on hidden index 2 must still resolve first visible index 3 and backtrack to host 1!
+            expect(expandRangeForFloatingGroups(2, 4, visibleStates, isFloating)).toEqual({
                 startIndex: 1,
                 endIndex: 4
+            });
+            // Ending on hidden index 2 must still resolve last visible index 1 and include floating 3!
+            expect(expandRangeForFloatingGroups(0, 2, visibleStates, isFloating)).toEqual({
+                startIndex: 0,
+                endIndex: 3
             });
         });
     });
@@ -170,8 +288,6 @@ describe('virtual-scroll-math', () => {
 
         it('should slice blocks with pixel overscan and conserve total height (top + rendered + bottom === total)', () => {
             const doc = buildUniformDoc(100, 50); // totalHeight = 5000px
-            // scrollTop = 1000, businessTop = 0, viewport = 500 -> visible [1000, 1500], overscan 200 -> render [800, 1700]
-            // Block i occupies [50*i, 50*(i+1)]: 800..1700 covers indices 16 ([800, 850]) through 33 ([1650, 1700])
             const win = calculateViewportWindow({
                 scrollTop: 1000,
                 businessTop: 0,
@@ -192,7 +308,6 @@ describe('virtual-scroll-math', () => {
 
         it('should account for businessTop when scrollTop < businessTop and never mount all blocks when header exceeds viewport', () => {
             const doc = buildUniformDoc(500, 50);
-            // Tall header above editor: businessTop = 1200 > viewportHeight = 800 at scrollTop = 0
             const win = calculateViewportWindow({
                 scrollTop: 0,
                 businessTop: 1200,
@@ -203,16 +318,15 @@ describe('virtual-scroll-math', () => {
                 visibleStates: doc.visibleStates
             });
 
-            // visibleEndPosition clamps to 0, renderEndPosition = 100 -> only mounts top 2 blocks [0, 1], NOT all 500!
             expect(win.indices).toEqual([0, 1]);
             expect(win.topHeight).toBe(0);
             expect(win.bottomHeight).toBe(500 * 50 - 100);
         });
 
         it('should keep only the last visible block on bottom rubber-band overscroll instead of mounting all blocks', () => {
-            const doc = buildUniformDoc(300, 50); // totalHeight = 15000
+            const doc = buildUniformDoc(300, 50);
             const win = calculateViewportWindow({
-                scrollTop: 16000, // overscrolled past bottom
+                scrollTop: 16000,
                 businessTop: 0,
                 viewportHeight: 800,
                 overscanPx: 200,
@@ -227,8 +341,8 @@ describe('virtual-scroll-math', () => {
         });
 
         it('should skip folded (hidden) blocks while preserving exact spacer conservation', () => {
-            const visibleStates = Array.from({ length: 20 }, (_, i) => !(i >= 5 && i <= 14)); // 5..14 folded
-            const doc = buildUniformDoc(20, 100, visibleStates); // 10 visible blocks -> totalHeight = 1000
+            const visibleStates = Array.from({ length: 20 }, (_, i) => !(i >= 5 && i <= 14));
+            const doc = buildUniformDoc(20, 100, visibleStates);
 
             const win = calculateViewportWindow({
                 scrollTop: 300,
@@ -240,10 +354,39 @@ describe('virtual-scroll-math', () => {
                 visibleStates: doc.visibleStates
             });
 
-            // Visible blocks 0..4 occupy [0..500], 15..19 occupy [500..1000]; [300..700] intersects 3, 4, 15, 16
             expect(win.indices).toEqual([3, 4, 15, 16]);
             expect(win.topHeight).toBe(300);
             expect(win.bottomHeight).toBe(300);
+        });
+
+        it('should include floating host when pinned start lands on a preceding hidden block', () => {
+            // Exact review reproduction: 5 blocks (50px rough), visibleStates = [true, true, false, true, true],
+            // index 3 is floating paragraph whose host is index 1.
+            const visibleStates = [true, true, false, true, true];
+            const isFloating = (idx: number) => idx === 3;
+            const snap = buildVirtualHeights({
+                count: 5,
+                visibleStates,
+                isFloating,
+                getCachedHeight: () => null,
+                getRoughHeight: () => 50
+            });
+
+            const win = calculateViewportWindow({
+                scrollTop: 100,
+                businessTop: 0,
+                viewportHeight: 50,
+                overscanPx: 0,
+                heights: snap.heights,
+                accumulatedHeights: snap.accumulatedHeights,
+                visibleStates,
+                isFloating,
+                selectionPinRange: { startIndex: 2, endIndex: 3 }
+            });
+
+            expect(win.indices).toEqual([1, 3, 4]);
+            expect(win.topHeight).toBe(50);
+            expect(win.bottomHeight).toBe(0);
         });
 
         it('should keep floating image and its wrapped paragraphs mounted together and never drop orphan floating block 0 at top', () => {
@@ -253,11 +396,10 @@ describe('virtual-scroll-math', () => {
                 count: 10,
                 visibleStates,
                 isFloating,
-                getCachedHeight: i => (i === 1 ? 300 : null), // block 1 is floating host image (300px)
+                getCachedHeight: i => (i === 1 ? 300 : null),
                 getRoughHeight: () => 50
             });
 
-            // Viewport [0..200] hits block 0 ([0..50]) and block 1 ([50..350]); wrapped blocks 2 & 3 (height 0) must ride along
             const winAtTop = calculateViewportWindow({
                 scrollTop: 0,
                 businessTop: 0,
@@ -270,7 +412,6 @@ describe('virtual-scroll-math', () => {
             });
             expect(winAtTop.indices).toEqual([0, 1, 2, 3]);
 
-            // Defense-in-depth: even if block 0 was anomalously marked floating (height 0), at scrollTop = 0 it is kept
             const orphanFloating = (i: number) => i === 0;
             const orphanSnap = buildVirtualHeights({
                 count: 5,
@@ -315,7 +456,6 @@ describe('virtual-scroll-math', () => {
             });
             expect(allHiddenWin.indices).toEqual([]);
 
-            // Mid-viewport non-floating 0-height block (index 2 at offset 100) + selectionPinRange extending to index 0
             const heights = [50, 50, 0, 50, 50, 50];
             const accumulatedHeights = [0, 50, 100, 100, 150, 200, 250];
             const visibleStates = [true, true, true, true, true, true];
@@ -335,10 +475,10 @@ describe('virtual-scroll-math', () => {
         });
     });
 
-    describe('selectVisualAnchor & computeAnchorScrollAdjustment', () => {
+    describe('selectVisualAnchor, projectAnchorOffsetForScroll & computeAnchorScrollAdjustment', () => {
         const sampleBlocks: RenderedBlockRect[] = [
-            { key: 'b10', index: 10, offsetTopFromViewport: -180, offsetBottomFromViewport: -20 }, // in top overscan
-            { key: 'b11', index: 11, offsetTopFromViewport: -20, offsetBottomFromViewport: 40 }, // first visible in viewport!
+            { key: 'b10', index: 10, offsetTopFromViewport: -180, offsetBottomFromViewport: -20 },
+            { key: 'b11', index: 11, offsetTopFromViewport: -20, offsetBottomFromViewport: 40 },
             { key: 'b12', index: 12, offsetTopFromViewport: 40, offsetBottomFromViewport: 120 }
         ];
 
@@ -346,11 +486,9 @@ describe('virtual-scroll-math', () => {
             const anchor = selectVisualAnchor(sampleBlocks, 800, new Set(['b10', 'b11', 'b12']));
             expect(anchor).toEqual({ key: 'b11', index: 11, offsetTopFromViewport: -20 });
 
-            // If b11 is being unmounted, pick b12
             const fallbackAnchor = selectVisualAnchor(sampleBlocks, 800, new Set(['b12']));
             expect(fallbackAnchor).toEqual({ key: 'b12', index: 12, offsetTopFromViewport: 40 });
 
-            // If all surviving blocks lie in overscan outside [0, viewportHeight), pick the one closest to viewport top
             const overscanOnly: RenderedBlockRect[] = [
                 { key: 'aboveFar', index: 1, offsetTopFromViewport: -300, offsetBottomFromViewport: -150 },
                 { key: 'aboveNear', index: 2, offsetTopFromViewport: -150, offsetBottomFromViewport: -10 },
@@ -364,10 +502,25 @@ describe('virtual-scroll-math', () => {
             expect(selectVisualAnchor(overscanOnly, 800, new Set(['non-existent']))).toBeNull();
         });
 
+        it('should project baseline anchor offset across user scrolls for async ResizeObserver 34px -> 600px expansion', () => {
+            // Baseline captured at scrollTop = 2000: anchor b15 sat at +40px from viewport top
+            const baselineAnchor = { key: 'b15', index: 15, offsetTopFromViewport: 40 };
+            // User scrolled down +15px to 2015 before an async image above b15 expanded 34px -> 600px (+566px)
+            // In ResizeObserver callback, browser has already applied new layout so b15's DOM top is now 40 - 15 + 566 = 591px
+            const projectedAnchor = projectAnchorOffsetForScroll(baselineAnchor, 2000, 2015);
+            expect(projectedAnchor).toEqual({ key: 'b15', index: 15, offsetTopFromViewport: 25 });
+
+            const delta = computeAnchorScrollAdjustment({
+                anchor: projectedAnchor,
+                nextOffsetTopFromViewport: 591,
+                currentScrollTop: 2015
+            });
+            expect(delta).toBe(566);
+        });
+
         it('should compute exact positive and negative scrollTop deltas and clamp at scrollTop >= 0', () => {
             const anchor = { key: 'b11', index: 11, offsetTopFromViewport: 20 };
 
-            // Unmeasured 34px block above expanded to 600px -> pushed anchor down from 20px to 586px (+566px)
             expect(
                 computeAnchorScrollAdjustment({
                     anchor,
@@ -376,7 +529,6 @@ describe('virtual-scroll-math', () => {
                 })
             ).toBe(566);
 
-            // Async block above shrank by 222px -> pulled anchor up from 20px to -202px (-222px)
             expect(
                 computeAnchorScrollAdjustment({
                     anchor,
@@ -385,7 +537,6 @@ describe('virtual-scroll-math', () => {
                 })
             ).toBe(-222);
 
-            // Near document top (scrollTop = 50), shrinking by 200px must clamp delta to -50 so scrollTop lands at 0
             expect(
                 computeAnchorScrollAdjustment({
                     anchor,
@@ -432,11 +583,8 @@ describe('virtual-scroll-math', () => {
 
             guard.recordProgrammaticScroll(5300);
             expect(guard.consumeIfEcho(5300.5)).toBeTrue();
-            // Second event at same position is real user/idle check, token already consumed
             expect(guard.consumeIfEcho(5300.5)).toBeFalse();
 
-            // Coalesced user wheel event moved away from programmatic target (5300 -> 5240):
-            // must return false AND clear stale 5300 token so passing 5300 later is not swallowed
             guard.recordProgrammaticScroll(5300);
             expect(guard.consumeIfEcho(5240)).toBeFalse();
             expect(guard.consumeIfEcho(5300)).toBeFalse();

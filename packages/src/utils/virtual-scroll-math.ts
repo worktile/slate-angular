@@ -24,10 +24,15 @@ export interface SelectionPinInput {
     previousRenderedIndices: readonly number[];
     totalCount: number;
     /**
-     * Keep a collapsed caret pinned only when an active pointer drag or IME
-     * composition requires its DOM node to stay connected across scroll frames.
+     * True only while the user is actively holding pointer button 0 to drag-select
+     * inside the editor, requiring `selection.anchor` DOM to remain mounted.
      */
-    pinCollapsedSelection?: boolean;
+    isDraggingSelection?: boolean;
+    /**
+     * True only while an IME composition session is active, requiring the composing
+     * block DOM to remain mounted.
+     */
+    isComposing?: boolean;
 }
 
 export interface SelectionPinRange {
@@ -129,49 +134,65 @@ export const buildVirtualHeights = (input: BuildVirtualHeightsInput): VirtualHei
 };
 
 /**
- * Resolve the index range that must stay mounted to preserve active DOM selection endpoints.
+ * Resolve the index range that must stay mounted to preserve active DOM-dependent interactions.
  *
- * - Normal collapsed carets (`!pinCollapsedSelection`) are NOT pinned during scrolling so top
- *   and bottom virtual culling continue to work in edit mode.
- * - Expanded selections (or active pointer drag / IME composition) are clamped to the outer
- *   bounds of `previousRenderedIndices`, keeping continuous cross-screen drag selections alive
- *   without mounting the entire document on `Cmd/Ctrl + A`.
+ * - Stationary selections (collapsed carets, `Cmd/Ctrl + A` full selections, or completed range
+ *   selections after `mouseup`) return `null` during scrolling so offscreen blocks unmount cleanly
+ *   by viewport without snowballing across frames.
+ * - While actively pointer-dragging (`isDraggingSelection`), pins `selection.anchor` (if currently
+ *   mounted) so browser native drag selection never loses its `anchorNode` across screens and can
+ *   also shrink when dragging back toward the anchor.
+ * - While actively composing IME (`isComposing`), pins the composing focus/anchor block(s).
  */
 export const resolveSelectionPinRange = (input: SelectionPinInput): SelectionPinRange | null => {
-    const { selection, previousRenderedIndices, totalCount, pinCollapsedSelection = false } = input;
+    const { selection, previousRenderedIndices, totalCount, isDraggingSelection = false, isComposing = false } = input;
+
     if (!selection || totalCount <= 0 || previousRenderedIndices.length === 0) {
+        return null;
+    }
+    if (!isDraggingSelection && !isComposing) {
         return null;
     }
     if (!selection.anchor?.path?.length || !selection.focus?.path?.length) {
         return null;
     }
-    if (Range.isCollapsed(selection) && !pinCollapsedSelection) {
-        return null;
-    }
-
-    const anchorIndex = selection.anchor.path[0];
-    const focusIndex = selection.focus.path[0];
-    const rawStart = Math.max(0, Math.min(anchorIndex, focusIndex));
-    const rawEnd = Math.min(totalCount - 1, Math.max(anchorIndex, focusIndex));
-    if (rawStart > rawEnd) {
-        return null;
-    }
 
     const prevFirst = previousRenderedIndices[0];
     const prevLast = previousRenderedIndices[previousRenderedIndices.length - 1];
-    const startIndex = Math.max(rawStart, prevFirst);
-    const endIndex = Math.min(rawEnd, prevLast);
+    const pinnedEndpoints: number[] = [];
 
-    if (startIndex > endIndex) {
+    const tryPinEndpoint = (index: number) => {
+        if (index >= 0 && index < totalCount && index >= prevFirst && index <= prevLast) {
+            pinnedEndpoints.push(index);
+        }
+    };
+
+    if (isDraggingSelection) {
+        tryPinEndpoint(selection.anchor.path[0]);
+    }
+    if (isComposing) {
+        tryPinEndpoint(selection.focus.path[0]);
+        if (!Range.isCollapsed(selection)) {
+            tryPinEndpoint(selection.anchor.path[0]);
+        }
+    }
+
+    if (pinnedEndpoints.length === 0) {
         return null;
     }
 
-    return { startIndex, endIndex };
+    return {
+        startIndex: Math.min(...pinnedEndpoints),
+        endIndex: Math.max(...pinnedEndpoints)
+    };
 };
 
 /**
  * Expand `[startIndex, endIndex]` so any 2D floating group (a non-floating host block followed by
  * one or more `isFloating` sibling blocks) enters and leaves the rendered window atomically.
+ *
+ * Resolves the first and last *visible* blocks inside `[startIndex, endIndex]` first so a folded
+ * (hidden) boundary index never skips backtracking to the floating group's visible host block.
  */
 export const expandRangeForFloatingGroups = (
     startIndex: number,
@@ -180,31 +201,49 @@ export const expandRangeForFloatingGroups = (
     isFloating?: (index: number) => boolean
 ): { startIndex: number; endIndex: number } => {
     const totalCount = visibleStates.length;
-    if (!isFloating || totalCount === 0) {
+    if (!isFloating || totalCount === 0 || startIndex > endIndex) {
         return { startIndex, endIndex };
     }
 
-    let expandedStart = startIndex;
-    let expandedEnd = endIndex;
+    const clampedStart = Math.max(0, startIndex);
+    const clampedEnd = Math.min(totalCount - 1, endIndex);
 
-    if (isFloating(expandedStart)) {
-        for (let i = expandedStart - 1; i >= 0; i--) {
+    let firstVisible = -1;
+    let lastVisible = -1;
+    for (let i = clampedStart; i <= clampedEnd; i++) {
+        if (visibleStates[i] !== false) {
+            if (firstVisible === -1) {
+                firstVisible = i;
+            }
+            lastVisible = i;
+        }
+    }
+
+    if (firstVisible === -1) {
+        return { startIndex, endIndex };
+    }
+
+    let expandedStart = Math.min(clampedStart, firstVisible);
+    let expandedEnd = Math.max(clampedEnd, lastVisible);
+
+    if (isFloating(firstVisible)) {
+        for (let i = firstVisible - 1; i >= 0; i--) {
             if (visibleStates[i] === false) {
                 continue;
             }
-            expandedStart = i;
+            expandedStart = Math.min(expandedStart, i);
             if (!isFloating(i)) {
                 break;
             }
         }
     }
 
-    for (let i = expandedEnd + 1; i < totalCount; i++) {
+    for (let i = lastVisible + 1; i < totalCount; i++) {
         if (visibleStates[i] === false) {
             continue;
         }
         if (isFloating(i)) {
-            expandedEnd = i;
+            expandedEnd = Math.max(expandedEnd, i);
         } else {
             break;
         }
@@ -403,6 +442,28 @@ export const selectVisualAnchor = (
         key: closest.key,
         index: closest.index,
         offsetTopFromViewport: closest.offsetTopFromViewport
+    };
+};
+
+/**
+ * Project a previously recorded visual anchor snapshot to the expected viewport offset at
+ * `currentScrollTop` (deducting any user scroll since `baselineScrollTop`).
+ *
+ * Used when `ResizeObserver` fires asynchronously AFTER the browser has already applied the new
+ * layout (e.g., an off-anchor image or async block expanding from `34px` to `600px`).
+ */
+export const projectAnchorOffsetForScroll = (
+    baselineAnchor: VisualAnchorSnapshot | null,
+    baselineScrollTop: number,
+    currentScrollTop: number
+): VisualAnchorSnapshot | null => {
+    if (!baselineAnchor || !Number.isFinite(baselineScrollTop) || !Number.isFinite(currentScrollTop)) {
+        return baselineAnchor;
+    }
+    const userScrollDelta = currentScrollTop - baselineScrollTop;
+    return {
+        ...baselineAnchor,
+        offsetTopFromViewport: baselineAnchor.offsetTopFromViewport - userScrollDelta
     };
 };
 
