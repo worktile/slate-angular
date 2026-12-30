@@ -2,22 +2,16 @@ import { Editor, Element, Node, Operation, Path, PathRef, Range, Transforms } fr
 import { ClipboardData, OriginEvent } from '../types/clipboard';
 import { SlateError } from '../types/error';
 import {
-    buildHTMLText,
     clampSelectionToVisibleRange,
     completeTable,
     EDITOR_TO_CLAMPED_SELECTION,
     EDITOR_TO_VIRTUAL_SCROLL_SELECTION,
-    getClipboardData,
     getPlainTextFromFragment,
     hasInvisibleNodesInRange,
     isInvalidTable,
-    setClipboardData,
-    setDataTransferClipboard,
-    setDataTransferClipboardText,
     VIRTUAL_SCROLL_DEFAULT_BLOCK_HEIGHT
 } from '../utils';
-import { getElementSelectionPath } from '../utils/element-selection';
-import { withElementSelection } from './with-element-selection';
+import { getClipboardData, setClipboardData } from '../utils/clipboard/clipboard';
 import { AngularEditor } from './angular-editor';
 import { Key, NODE_TO_KEY, withDOM } from 'slate-dom';
 import { getPlainText, isDOMText } from '../utils/dom';
@@ -27,17 +21,11 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
     let { apply } = e;
 
     e = withDOM(e, clipboardFormatKey);
-    e = withElementSelection(e);
 
     e.setFragmentData = (dataTransfer?: Pick<DataTransfer, 'getData' | 'setData'>, originEvent?: OriginEvent) => {
         const { selection } = e;
 
         if (!selection) {
-            return;
-        }
-
-        if (getElementSelectionPath(selection)) {
-            if (originEvent !== 'drag') setElementClipboardData(e, dataTransfer);
             return;
         }
 
@@ -149,7 +137,7 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
     e.deleteCutData = () => {
         const { selection } = editor;
         if (selection) {
-            if (Range.isExpanded(selection) || getElementSelectionPath(selection)) {
+            if (Range.isExpanded(selection)) {
                 Editor.deleteFragment(editor);
             } else {
                 const node = Node.parent(editor, selection.anchor.path);
@@ -203,8 +191,6 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
     e.onClick = () => {};
 
     e.isBlockCard = element => false;
-
-    e.isSelectableElement = () => false;
 
     e.isExpanded = element => true;
 
@@ -292,25 +278,6 @@ export const withAngular = <T extends Editor>(editor: T, clipboardFormatKey = 'x
 
     return e;
 };
-
-function setElementClipboardData(editor: Editor, dataTransfer?: Pick<DataTransfer, 'getData' | 'setData'>) {
-    // The local caret has no DOM contents. Use the host's fragment for both formats.
-    const elements = editor.getFragment() as Element[];
-    if (!elements.length) return;
-
-    const text = getPlainTextFromFragment(editor, elements);
-    const wrapper = document.createElement('div');
-    const content = wrapper.appendChild(document.createElement('div'));
-    content.style.whiteSpace = 'pre-wrap';
-    content.textContent = text;
-
-    if (dataTransfer) {
-        setDataTransferClipboard(dataTransfer, buildHTMLText(wrapper, content, elements));
-        setDataTransferClipboardText(dataTransfer, text);
-    } else {
-        setClipboardData({ elements, text }, wrapper, content);
-    }
-}
 
 const getMatches = (editor: AngularEditor, path: Path): [Path, Key][] => {
     const matches: [Path, Key][] = [];

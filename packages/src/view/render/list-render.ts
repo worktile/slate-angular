@@ -5,7 +5,6 @@ import { SlateChildrenContext, SlateElementContext, SlateTextContext, SlateViewC
 import { AngularEditor } from '../../plugins/angular-editor';
 import { SlateErrorCode } from '../../types/error';
 import { EDITOR_TO_AFTER_VIEW_INIT_QUEUE } from '../../utils/weak-maps';
-import { getElementSelectionPath } from '../../utils/element-selection';
 import { isDecoratorRangeListEqual } from '../../utils/range-list';
 import { createEmbeddedViewOrComponentOrFlavour, getRootNodes, mount, mountOnItemChange, updateContext } from './utils';
 import { NODE_TO_INDEX, NODE_TO_PARENT } from 'slate-dom';
@@ -370,43 +369,30 @@ export function getContext(
     }
 }
 
-export function createChildrenContext(context: SlateElementContext): SlateChildrenContext {
-    const { element, childrenSelection = context.selection, decorations, decorate, readonly } = context;
-    return { parent: element, selection: childrenSelection, decorations, decorate, readonly };
-}
-
 export function getCommonContext(
     index: number,
     item: Descendant,
     parentPath: Path,
     viewContext: SlateViewContext,
     childrenContext: SlateChildrenContext
-): { selection: Range | null; childrenSelection?: Range | null; decorations: Range[] } {
+): { selection: Range | null; decorations: Range[] } {
     const p = parentPath.concat(index);
     try {
-        const decorations = childrenContext.decorate([item, p]);
-        const { selection } = childrenContext;
-        const selectedPath = getElementSelectionPath(selection);
-        // Only text selections and inherited decorations need the first and last text leaves.
-        let textSelection = selectedPath ? null : selection;
-        if (textSelection || childrenContext.decorations.length > 0) {
+        const ds = childrenContext.decorate([item, p]);
+        // [list-render] performance optimization: reduce the number of calls to the `Editor.range(viewContext.editor, p)` method
+        if (childrenContext.selection || childrenContext.decorations.length > 0) {
             const range = Editor.range(viewContext.editor, p);
-            textSelection = textSelection && Range.intersection(range, textSelection);
+            const sel = childrenContext.selection && Range.intersection(range, childrenContext.selection);
             for (const dec of childrenContext.decorations) {
-                const intersection = Range.intersection(dec, range);
-                if (intersection) decorations.push(intersection);
+                const d = Range.intersection(dec, range);
+                if (d) {
+                    ds.push(d);
+                }
             }
+            return { selection: sel, decorations: ds };
+        } else {
+            return { selection: null, decorations: ds };
         }
-
-        if (selectedPath) {
-            if (Path.isAncestor(p, selectedPath)) {
-                return { selection: null, childrenSelection: selection, decorations };
-            }
-            if (Path.equals(p, selectedPath) && Element.isElement(item) && !Editor.isVoid(viewContext.editor, item)) {
-                return { selection, childrenSelection: null, decorations };
-            }
-        }
-        return { selection: textSelection, decorations };
     } catch (error) {
         viewContext.editor.onError({
             code: SlateErrorCode.GetStartPointError,
@@ -462,18 +448,13 @@ export function memoizedContext(
     }
 }
 
-function sameSelection(a: Range | null | undefined, b: Range | null | undefined) {
-    return a === b || (!!a && !!b && Range.equals(a, b));
-}
-
 export function memoizedElementContext(viewContext: SlateViewContext, prev: SlateElementContext, next: SlateElementContext) {
     return (
         prev.element === next.element &&
         (!viewContext.isStrictDecorate || prev.decorate === next.decorate) &&
         prev.readonly === next.readonly &&
         isDecoratorRangeListEqual(prev.decorations, next.decorations) &&
-        sameSelection(prev.selection, next.selection) &&
-        sameSelection(prev.childrenSelection, next.childrenSelection)
+        (prev.selection === next.selection || (!!prev.selection && !!next.selection && Range.equals(prev.selection, next.selection)))
     );
 }
 

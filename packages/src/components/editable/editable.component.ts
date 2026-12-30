@@ -66,7 +66,6 @@ import {
     measureHeightByIndics,
     roundTo
 } from '../../utils';
-import { getElementSelectionPath } from '../../utils/element-selection';
 import { HAS_BEFORE_INPUT_SUPPORT, IS_ANDROID, IS_CHROME, IS_FIREFOX, IS_SAFARI } from '../../utils/environment';
 import Hotkeys from '../../utils/hotkeys';
 import { restoreDom } from '../../utils/restore-dom';
@@ -295,9 +294,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             IS_READ_ONLY.set(this.editor, this.readonly);
             if (this.readonly) {
                 this.interruptComposition();
-                if (getElementSelectionPath(this.editor.selection)) {
-                    AngularEditor.deselect(this.editor);
-                }
             }
             this.render();
             this.toSlateSelection();
@@ -342,12 +338,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
     writeValue(value: Element[]) {
         if (value && value.length) {
-            // External values bypass Slate operations. A reused path can now refer to another element.
-            const selected = AngularEditor.getSelectedElement(this.editor);
             this.editor.children = value;
-            if (selected && Node.getIf(this.editor, selected[1]) !== selected[0]) {
-                this.editor.selection = null;
-            }
             this.initializeContext();
             if (this.isEnabledVirtualScroll()) {
                 const previousInViewportChildren = [...this.inViewportChildren];
@@ -938,13 +929,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
     calculateVirtualScrollSelection(selection: Selection) {
         if (selection) {
-            const indics = this.inViewportIndics;
-            const selectedPath = getElementSelectionPath(selection);
-            if (selectedPath) {
-                EDITOR_TO_VIRTUAL_SCROLL_SELECTION.set(this.editor, null);
-                return indics.includes(selectedPath[0]) ? selection : null;
-            }
             const isBlockCardCursor = AngularEditor.isBlockCardLeftCursor(this.editor) || AngularEditor.isBlockCardRightCursor(this.editor);
+            const indics = this.inViewportIndics;
             if (indics.length > 0) {
                 const currentVisibleRange: Range = {
                     anchor: Editor.start(this.editor, [indics[0]]),
@@ -1537,8 +1523,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         const { selection } = editor;
         const { inputType: type } = event;
         const data = event.dataTransfer || event.data || undefined;
-        const selectedPath = getElementSelectionPath(selection);
-        if (IS_ANDROID && !selectedPath) {
+        if (IS_ANDROID) {
             let targetRange: Range | null = null;
             let [nativeTargetRange] = event.getTargetRanges();
             if (nativeTargetRange) {
@@ -1599,9 +1584,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         ) {
             try {
                 event.preventDefault();
-
-                const composing = this.isComposing || event.isComposing;
-                if (selectedPath && (type === 'deleteByComposition' || (composing && type?.startsWith('delete')))) return;
 
                 // COMPAT: If the selection is expanded, even if the command seems like
                 // a delete forward/backward command it should delete the selection.
@@ -1809,6 +1791,11 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         ) {
             const node = AngularEditor.toSlateNode(this.editor, event.target);
             const path = AngularEditor.findPath(this.editor, node);
+            const start = Editor.start(this.editor, path);
+            const end = Editor.end(this.editor, path);
+
+            const startVoid = Editor.void(this.editor, { at: start });
+            const endVoid = Editor.void(this.editor, { at: end });
 
             if (event.detail === TRIPLE_CLICK && path.length >= 1) {
                 let blockPath = path;
@@ -1825,16 +1812,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 Transforms.select(this.editor, range);
                 return;
             }
-
-            if (Element.isElement(node) && isElementSelectionClick(event) && AngularEditor.selectElement(this.editor, path)) {
-                return;
-            }
-
-            const start = Editor.start(this.editor, path);
-            const end = Editor.end(this.editor, path);
-
-            const startVoid = Editor.void(this.editor, { at: start });
-            const endVoid = Editor.void(this.editor, { at: end });
 
             if (
                 startVoid &&
@@ -1915,14 +1892,6 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMCopy(event: ClipboardEvent) {
-        // Header inputs have their own selection even while Slate still selects the block.
-        if (
-            getElementSelectionPath(this.editor.selection) &&
-            (event.defaultPrevented || !AngularEditor.hasEditableTarget(this.editor, event.target))
-        ) {
-            return;
-        }
-
         const window = AngularEditor.getWindow(this.editor);
         const domSelection = window.getSelection();
         const isOutsideSlate = !hasStringTarget(domSelection) && isTargetInsideVoid(this.editor, event.target);
@@ -1950,18 +1919,12 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     }
 
     private onDOMCut(event: ClipboardEvent) {
-        if (event.defaultPrevented && getElementSelectionPath(this.editor.selection)) return;
-
         if (!this.readonly && AngularEditor.hasEditableTarget(this.editor, event.target) && !this.isDOMEventHandled(event, this.cut)) {
             event.preventDefault();
-            const element = AngularEditor.getSelectedElement(this.editor)?.[0];
             AngularEditor.setFragmentData(this.editor, event.clipboardData!, 'cut');
+            const { selection } = this.editor;
 
-            // Only cut the original block if the event received clipboard data.
-            if (element && (!event.clipboardData?.types.length || AngularEditor.getSelectedElement(this.editor)?.[0] !== element)) {
-                return;
-            }
-            if (this.editor.selection) {
+            if (selection) {
                 AngularEditor.deleteCutData(this.editor);
             }
         }
@@ -2014,8 +1977,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             Transforms.select(editor, range);
 
             if (this.isDraggingInternally) {
-                // A header control can start a native drag while the whole block is still selected.
-                if (draggedRange && !getElementSelectionPath(draggedRange)) {
+                if (draggedRange) {
                     Transforms.delete(editor, {
                         at: draggedRange
                     });
@@ -2083,7 +2045,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             const { selection } = editor;
 
             const element = editor.children[selection !== null ? selection.focus.path[0] : 0];
-            const isRTL = !!element && direction(Node.string(element)) === 'rtl';
+            const isRTL = direction(Node.string(element)) === 'rtl';
 
             try {
                 // COMPAT: Since we prevent the default behavior on
@@ -2443,17 +2405,6 @@ export const defaultScrollSelectionIntoView = (editor: AngularEditor, domRange: 
         });
         delete (leafEl as any).getBoundingClientRect;
     }
-};
-
-const isElementSelectionClick = (event: MouseEvent) => {
-    const { target } = event;
-    return (
-        !event.defaultPrevented &&
-        !event.shiftKey &&
-        isDOMElement(target) &&
-        target.closest('[contenteditable]')?.getAttribute('contenteditable') === 'false' &&
-        !target.closest('input, textarea, select, [card-target="card-left"], [card-target="card-right"]')
-    );
 };
 
 /**
