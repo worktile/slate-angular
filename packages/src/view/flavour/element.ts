@@ -2,9 +2,8 @@ import { AngularEditor } from '../../plugins/angular-editor';
 import { SlateChildrenContext, SlateElementContext } from '../context';
 import { Descendant, Element, Range } from 'slate';
 import { BaseFlavour } from './base';
-import { addAfterViewInitQueue, createChildrenContext, ListRender } from '../render/list-render';
+import { addAfterViewInitQueue, ListRender } from '../render/list-render';
 import { ELEMENT_TO_NODE, NODE_TO_ELEMENT } from 'slate-dom';
-import { getElementSelectionPath } from '../../utils/element-selection';
 import { ELEMENT_TO_COMPONENT } from '../../utils/weak-maps';
 import { getBlockCardByNativeElement } from '../../components/block-card/block-card';
 
@@ -30,10 +29,6 @@ export abstract class BaseElementFlavour<T extends Element = Element, K extends 
 
     get children(): Descendant[] {
         return this._context && this._context.element.children;
-    }
-
-    get isElementSelected(): boolean {
-        return getElementSelectionPath(this.selection) !== null;
     }
 
     get isCollapsed() {
@@ -119,7 +114,13 @@ export abstract class BaseElementFlavour<T extends Element = Element, K extends 
     }
 
     getChildrenContext(): SlateChildrenContext {
-        return createChildrenContext(this._context);
+        return {
+            parent: this._context.element,
+            selection: this._context.selection,
+            decorations: this._context.decorations,
+            decorate: this._context.decorate,
+            readonly: this._context.readonly
+        };
     }
 
     calcHeight(): number {
