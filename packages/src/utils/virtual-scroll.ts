@@ -1,4 +1,5 @@
 import { Element } from 'slate';
+import { EDITOR_TO_ELEMENT } from 'slate-dom';
 import { AngularEditor } from '../plugins/angular-editor';
 import { SLATE_DEBUG_KEY, SLATE_DEBUG_KEY_SCROLL_TOP, SLATE_DEBUG_KEY_UPDATE } from './environment';
 import { ELEMENT_TO_COMPONENT } from './weak-maps';
@@ -90,7 +91,8 @@ export const resolveVirtualScrollHost = (editor: AngularEditor, configOverride?:
     const config = configOverride ?? EDITOR_TO_VIRTUAL_SCROLL_CONFIG.get(editor);
     let win: Window | null = null;
     try {
-        win = AngularEditor.getWindow(editor);
+        const editable = EDITOR_TO_ELEMENT.get(editor);
+        win = (editable?.isConnected ? editable.ownerDocument?.defaultView : null) ?? AngularEditor.getWindow(editor);
     } catch {
         win = typeof window !== 'undefined' ? window : null;
     }
@@ -224,7 +226,7 @@ export const calcBusinessTop = (editor: AngularEditor) => {
     }
     const viewportTop = host.getViewportTop();
     const liveScrollTop = host.getScrollTop();
-    const businessTop = Math.max(0, roundTo(anchorBoundingTop - viewportTop + liveScrollTop, 1));
+    const businessTop = roundTo(anchorBoundingTop - viewportTop + liveScrollTop, 1);
     if (virtualTopElement) {
         EDITOR_TO_BUSINESS_TOP.set(editor, businessTop);
     }
@@ -246,11 +248,11 @@ export const scrollToElement = (editor: AngularEditor, element: Element, scrollT
     }
     const visibleStates = editor.getAllVisibleStates();
     const { accumulatedHeights } = buildHeightsAndAccumulatedHeights(editor, visibleStates);
-    let businessTop = getBusinessTop(editor);
-    if (businessTop === 0) {
+    let businessTop = EDITOR_TO_BUSINESS_TOP.get(editor);
+    if (businessTop === undefined || businessTop === 0) {
         businessTop = calcBusinessTop(editor);
     }
-    scrollTo((accumulatedHeights[anchorIndex] ?? 0) + businessTop);
+    scrollTo(Math.max(0, (accumulatedHeights[anchorIndex] ?? 0) + businessTop));
     EDITOR_TO_IS_FROM_SCROLL_TO.set(editor, true);
     setTimeout(() => {
         console.log('scrollToElement: end scroll');

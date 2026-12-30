@@ -56,7 +56,6 @@ import {
     EDITOR_TO_CLAMPED_SELECTION,
     EDITOR_TO_VIRTUAL_SCROLL_SELECTION,
     ELEMENT_KEY_TO_HEIGHTS,
-    getBusinessTop,
     getSelection,
     isDebug,
     isDebugScrollTop,
@@ -73,6 +72,7 @@ import {
     calcBusinessTop,
     calculateAccumulatedTopHeight,
     debugLog,
+    EDITOR_TO_BUSINESS_TOP,
     EDITOR_TO_IS_FROM_SCROLL_TO,
     EDITOR_TO_ROOT_NODE_WIDTH,
     EDITOR_TO_VIEWPORT_HEIGHT,
@@ -80,6 +80,7 @@ import {
     getCachedHeightByElement,
     getViewportHeight,
     isDebugUpdate,
+    resolveVirtualScrollHost,
     VIRTUAL_BOTTOM_HEIGHT_CLASS_NAME,
     VIRTUAL_CENTER_OUTLET_CLASS_NAME,
     VIRTUAL_TOP_HEIGHT_CLASS_NAME
@@ -162,10 +163,14 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
     @Input()
     set virtualScroll(config: SlateVirtualScrollConfig) {
+        const previousContainer = this.virtualScrollConfig?.scrollContainer ?? null;
         this.virtualScrollConfig = config;
         EDITOR_TO_VIRTUAL_SCROLL_CONFIG.set(this.editor, config);
         if (isDebugScrollTop) {
             debugLog('log', 'virtualScrollConfig scrollTop:', config.scrollTop);
+        }
+        if (this.virtualScrollInitialized && previousContainer !== (config?.scrollContainer ?? null)) {
+            this.syncScrollContainerResizeObserver();
         }
         if (this.isEnabledVirtualScroll()) {
             this.tryUpdateVirtualViewport();
@@ -232,6 +237,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     private tryUpdateVirtualViewportAnimId!: number;
     private editorResizeObserver?: ResizeObserver;
     private editorScrollContainerResizeObserver?: ResizeObserver;
+    private observedScrollContainer: HTMLElement | null = null;
+    private windowResizeUnlisten?: () => void;
 
     indicsOfNeedRemeasured$ = new Subject<RemeasureConfig>();
 
@@ -462,17 +469,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 }
             });
             this.editorResizeObserver.observe(this.elementRef.nativeElement);
-            if (this.virtualScrollConfig.scrollContainer) {
-                this.editorScrollContainerResizeObserver = new ResizeObserver(entries => {
-                    const height = this.virtualScrollConfig.scrollContainer!.getBoundingClientRect().height;
-                    EDITOR_TO_VIEWPORT_HEIGHT.set(this.editor, height);
-                    if (isDebug) {
-                        debugLog('log', 'editorScrollContainerResizeObserver calc viewport height: ', height);
-                        this.virtualTopHeightElement.setAttribute('viewport-height', height.toString());
-                    }
-                });
-                this.editorScrollContainerResizeObserver.observe(this.virtualScrollConfig.scrollContainer);
-            }
+            this.syncScrollContainerResizeObserver();
 
             let pendingRemeasureIndics: number[] = [];
             this.indicsOfNeedRemeasured$
@@ -504,6 +501,52 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                     }
                     pendingRemeasureIndics = [];
                 });
+        }
+    }
+
+    private syncScrollContainerResizeObserver() {
+        if (!this.virtualScrollInitialized) {
+            return;
+        }
+        const nextContainer = this.virtualScrollConfig?.scrollContainer ?? null;
+        if (
+            this.observedScrollContainer === nextContainer &&
+            (this.editorScrollContainerResizeObserver || !nextContainer) &&
+            this.windowResizeUnlisten
+        ) {
+            return;
+        }
+        this.editorScrollContainerResizeObserver?.disconnect();
+        this.editorScrollContainerResizeObserver = undefined;
+        this.windowResizeUnlisten?.();
+        this.windowResizeUnlisten = undefined;
+        this.observedScrollContainer = nextContainer;
+        EDITOR_TO_VIEWPORT_HEIGHT.delete(this.editor);
+        EDITOR_TO_BUSINESS_TOP.delete(this.editor);
+        const targetWin =
+            nextContainer?.ownerDocument?.defaultView ??
+            getDefaultView(this.elementRef.nativeElement) ??
+            AngularEditor.getWindow(this.editor);
+        if (nextContainer) {
+            const ResizeObserverCtor = (targetWin as (Window & typeof globalThis) | null)?.ResizeObserver ?? ResizeObserver;
+            this.editorScrollContainerResizeObserver = new ResizeObserverCtor(() => {
+                const height = resolveVirtualScrollHost(this.editor, this.virtualScrollConfig).getViewportHeight();
+                EDITOR_TO_VIEWPORT_HEIGHT.set(this.editor, height);
+                if (isDebug) {
+                    debugLog('log', 'editorScrollContainerResizeObserver calc viewport height: ', height);
+                    this.virtualTopHeightElement.setAttribute('viewport-height', height.toString());
+                }
+            });
+            this.editorScrollContainerResizeObserver.observe(nextContainer);
+        }
+        if (targetWin) {
+            this.windowResizeUnlisten = this.renderer2.listen(targetWin, 'resize', () => {
+                const host = resolveVirtualScrollHost(this.editor, this.virtualScrollConfig);
+                if (host.isWindow) {
+                    const height = host.getViewportHeight();
+                    EDITOR_TO_VIEWPORT_HEIGHT.set(this.editor, height);
+                }
+            });
         }
     }
 
@@ -694,9 +737,15 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         const scrollTop = this.virtualScrollConfig.scrollTop;
         let viewportHeight = getViewportHeight(this.editor);
         const elementLength = children.length;
-        let businessTop = getBusinessTop(this.editor);
-        if (businessTop === 0 && this.virtualScrollConfig.scrollTop > 0) {
-            businessTop = calcBusinessTop(this.editor);
+        let businessTop = EDITOR_TO_BUSINESS_TOP.get(this.editor);
+        if (businessTop === undefined || (businessTop === 0 && this.virtualScrollConfig.scrollTop > 0)) {
+            const measuredBusinessTop = calcBusinessTop(this.editor);
+            if (this.virtualScrollConfig.scrollTop > 0 || measuredBusinessTop < 0) {
+                businessTop = measuredBusinessTop;
+            } else {
+                EDITOR_TO_BUSINESS_TOP.delete(this.editor);
+                businessTop = 0;
+            }
         }
         const { heights, accumulatedHeights } = buildHeightsAndAccumulatedHeights(this.editor, visibleStates);
         let startPosition = Math.max(scrollTop - businessTop, 0);
@@ -2369,6 +2418,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         this.composition = null;
         this.editorResizeObserver?.disconnect();
         this.editorScrollContainerResizeObserver?.disconnect();
+        this.windowResizeUnlisten?.();
         NODE_TO_ELEMENT.delete(this.editor);
         this.manualListeners.forEach(manualListener => {
             manualListener();

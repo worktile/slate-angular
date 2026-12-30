@@ -1,19 +1,66 @@
+import { ChangeDetectionStrategy, Component, ViewChild } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
 import { createEditor, Element } from 'slate';
 import { EDITOR_TO_ELEMENT, EDITOR_TO_WINDOW, NODE_TO_ELEMENT } from 'slate-dom';
 import { SlateBlockCard } from '../components/block-card/block-card';
+import { SlateEditable } from '../components/editable/editable.component';
 import { withAngular } from '../plugins/with-angular';
+import { configureBasicEditableTestingModule } from '../testing';
+import { SlateVirtualScrollConfig } from '../types/editable';
 import { ELEMENT_TO_COMPONENT } from './weak-maps';
 import {
     calcBusinessTop,
     calcHeightByElement,
+    EDITOR_TO_VIEWPORT_HEIGHT,
     EDITOR_TO_VIRTUAL_SCROLL_CONFIG,
     ELEMENT_KEY_TO_HEIGHTS,
+    getBusinessTop,
     getCachedHeightByElement,
     getViewportHeight,
     resolveVirtualScrollHost,
+    scrollToElement,
     VIRTUAL_TOP_HEIGHT_CLASS_NAME
 } from './virtual-scroll';
 import { createVirtualScrollHost, measureElementLayoutHeight, parseCssPixels } from './virtual-scroll-dom';
+
+@Component({
+    selector: 'virtual-scroll-dom-test-host',
+    template: `
+        <slate-editable
+            class="vs-dom-test-editable"
+            [editor]="editor"
+            [(ngModel)]="value"
+            [virtualScroll]="virtualScrollConfig"
+        ></slate-editable>
+    `,
+    changeDetection: ChangeDetectionStrategy.Eager,
+    standalone: false
+})
+class VirtualScrollDomTestHostComponent {
+    editor = withAngular(createEditor());
+    value: Element[] = [];
+    virtualScrollConfig: SlateVirtualScrollConfig = {
+        enabled: true,
+        scrollTop: 0,
+        scrollContainer: null
+    };
+
+    @ViewChild(SlateEditable, { static: true })
+    editableComponent!: SlateEditable;
+}
+
+const waitForFrames = (win: Window = window, frames = 3): Promise<void> => {
+    return new Promise(resolve => {
+        const step = (remaining: number) => {
+            if (remaining <= 0) {
+                setTimeout(resolve, 20);
+                return;
+            }
+            win.requestAnimationFrame(() => step(remaining - 1));
+        };
+        step(frames);
+    });
+};
 
 describe('virtual-scroll-dom', () => {
     let sandbox: HTMLDivElement;
@@ -415,6 +462,194 @@ describe('virtual-scroll-dom', () => {
             expect(bodyHost.eventTarget).toBe(iframeDoc.body);
             expect(bodyHost.setScrollTop(300)).toBe(300);
             expect(iframeDoc.body.scrollTop).toBe(300);
+        });
+
+        it('should preserve 236px viewport height and 10-block render range after ResizeObserver settles when scrollContainer is body or documentElement', async () => {
+            configureBasicEditableTestingModule([VirtualScrollDomTestHostComponent]);
+            const iframeWin = iframe.contentWindow!;
+            const iframeDoc = iframe.contentDocument!;
+            iframeDoc.open();
+            iframeDoc.write(`<!DOCTYPE html>
+                <html>
+                <head>
+                    <style>
+                        html, body { margin: 0; padding: 0; }
+                        ::-webkit-scrollbar { width: 14px; height: 14px; }
+                        .vs-dom-test-editable { display: block; width: 1200px; }
+                        .vs-dom-test-editable [data-slate-node="element"] {
+                            display: block;
+                            margin: 0;
+                            height: 25px;
+                            line-height: 25px;
+                        }
+                    </style>
+                </head>
+                <body></body>
+                </html>`);
+            iframeDoc.close();
+
+            const fixture = TestBed.createComponent(VirtualScrollDomTestHostComponent);
+            const hostComp = fixture.componentInstance;
+            hostComp.editor.getRoughHeight = () => 25;
+            hostComp.value = Array.from(
+                { length: 60 },
+                (_, i) =>
+                    ({
+                        type: 'paragraph',
+                        children: [{ text: `Row ${i}` }]
+                    }) as any
+            );
+            hostComp.virtualScrollConfig = {
+                enabled: true,
+                scrollTop: 0,
+                scrollContainer: iframeDoc.body
+            };
+
+            iframeDoc.body.appendChild(fixture.nativeElement);
+            fixture.detectChanges();
+            await fixture.whenStable();
+            fixture.detectChanges();
+
+            // Wait for ResizeObserver on iframeDoc.body (which is 1500px tall!) to fire
+            await waitForFrames(iframeWin);
+            await waitForFrames(window);
+
+            // ResizeObserver MUST cache the 236px visible viewport height (250 - 14px horizontal scrollbar), NOT 1500px body height
+            expect(iframeDoc.body.getBoundingClientRect().height).toBeGreaterThanOrEqual(1500);
+            expect(EDITOR_TO_VIEWPORT_HEIGHT.get(hostComp.editor)).toBe(236);
+            expect(getViewportHeight(hostComp.editor)).toBe(236);
+            expect((hostComp.editableComponent as any).inViewportIndics.length).toBe(10);
+
+            // Scroll to 50px and confirm rendered viewport remains 10 blocks [2..11], never expanding to all 60 blocks
+            iframeWin.scrollTo({ top: 50, behavior: 'instant' as ScrollBehavior });
+            hostComp.virtualScrollConfig = {
+                enabled: true,
+                scrollTop: 50,
+                scrollContainer: iframeDoc.body
+            };
+            fixture.detectChanges();
+            await waitForFrames(iframeWin);
+            await waitForFrames(window);
+            fixture.detectChanges();
+
+            expect(getViewportHeight(hostComp.editor)).toBe(236);
+            expect((hostComp.editableComponent as any).inViewportIndics).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+
+            // Switch scrollContainer to documentElement, wait for ResizeObserver callback, and verify 236px & 10 blocks still hold
+            hostComp.virtualScrollConfig = {
+                enabled: true,
+                scrollTop: 50,
+                scrollContainer: iframeDoc.documentElement
+            };
+            fixture.detectChanges();
+            await waitForFrames(iframeWin);
+            await waitForFrames(window);
+            fixture.detectChanges();
+
+            expect(EDITOR_TO_VIEWPORT_HEIGHT.get(hostComp.editor)).toBe(236);
+            expect(getViewportHeight(hostComp.editor)).toBe(236);
+            expect((hostComp.editableComponent as any).inViewportIndics).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+
+            // Resizing the iframe window itself updates the cached window viewport height even though body/html content height stays 1500px
+            iframe.style.height = '350px';
+            await waitForFrames(iframeWin);
+            await waitForFrames(window);
+            expect(getViewportHeight(hostComp.editor)).toBe(336);
+
+            fixture.destroy();
+        });
+    });
+
+    describe('SlateEditable negative businessTop offset (margin-top < 0)', () => {
+        it('should preserve negative businessTop (-20px) and start rendering at the 7th block when scrolled to 100px', async () => {
+            configureBasicEditableTestingModule([VirtualScrollDomTestHostComponent]);
+
+            const styleEl = document.createElement('style');
+            styleEl.textContent = `
+                .vs-neg-offset-scroller .vs-dom-test-editable {
+                    display: block;
+                    margin-top: -20px;
+                }
+                .vs-neg-offset-scroller .vs-dom-test-editable [data-slate-node="element"] {
+                    display: block;
+                    margin: 0;
+                    height: 20px;
+                    line-height: 20px;
+                }
+            `;
+            sandbox.appendChild(styleEl);
+
+            const container = document.createElement('div');
+            container.className = 'vs-neg-offset-scroller';
+            Object.assign(container.style, {
+                width: '300px',
+                height: '100px',
+                padding: '0',
+                border: '0',
+                overflowY: 'scroll'
+            });
+            sandbox.appendChild(container);
+
+            const fixture = TestBed.createComponent(VirtualScrollDomTestHostComponent);
+            const hostComp = fixture.componentInstance;
+            hostComp.editor.getRoughHeight = () => 20;
+            hostComp.value = Array.from(
+                { length: 25 },
+                (_, i) =>
+                    ({
+                        type: 'paragraph',
+                        children: [{ text: `Block ${i + 1}` }]
+                    }) as any
+            );
+            hostComp.virtualScrollConfig = {
+                enabled: true,
+                scrollTop: 0,
+                scrollContainer: container
+            };
+
+            container.appendChild(fixture.nativeElement);
+            fixture.detectChanges();
+            await fixture.whenStable();
+            fixture.detectChanges();
+            await waitForFrames(window);
+
+            // At scrollTop = 0 with margin-top: -20px, businessTop is -20px and visible window [20, 120) renders 2nd..6th blocks [1..5]
+            expect(calcBusinessTop(hostComp.editor)).toBe(-20);
+            expect(getBusinessTop(hostComp.editor)).toBe(-20);
+            expect((hostComp.editableComponent as any).inViewportIndics).toEqual([1, 2, 3, 4, 5]);
+
+            // Scroll to 100px: .virtual-top-height relative to viewport top is -120px, businessTop remains -20px,
+            // and visible window [120, 220) starts at the 7th block (index 6) through the 11th block (index 10)
+            container.scrollTop = 100;
+            hostComp.virtualScrollConfig = {
+                enabled: true,
+                scrollTop: 100,
+                scrollContainer: container
+            };
+            fixture.detectChanges();
+            await waitForFrames(window);
+            fixture.detectChanges();
+
+            const virtualTopEl = container.querySelector(`.${VIRTUAL_TOP_HEIGHT_CLASS_NAME}`) as HTMLElement;
+            const relativeTop = Math.round(virtualTopEl.getBoundingClientRect().top - container.getBoundingClientRect().top);
+            expect(relativeTop).toBe(-120);
+            expect(calcBusinessTop(hostComp.editor)).toBe(-20);
+            expect(getBusinessTop(hostComp.editor)).toBe(-20);
+            expect((hostComp.editableComponent as any).inViewportIndics).toEqual([6, 7, 8, 9, 10]);
+
+            // Verify scrollToElement respects negative businessTop (-20) and clamps target scrollTop >= 0
+            let targetScrollTop = -1;
+            scrollToElement(hostComp.editor, hostComp.editor.children[6] as Element, top => {
+                targetScrollTop = top;
+            });
+            expect(targetScrollTop).toBe(100);
+
+            scrollToElement(hostComp.editor, hostComp.editor.children[0] as Element, top => {
+                targetScrollTop = top;
+            });
+            expect(targetScrollTop).toBe(0);
+
+            fixture.destroy();
         });
     });
 });
