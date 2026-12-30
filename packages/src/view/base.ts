@@ -21,7 +21,7 @@ import { ListRender, addAfterViewInitQueue } from './render/list-render';
 import { ELEMENT_TO_NODE, NODE_TO_ELEMENT } from 'slate-dom';
 import { getContentHeight } from '../utils/dom';
 import { SlateStringRender } from '../components/string/string-render';
-import { getBlockCardByNativeElement } from '../components/block-card/block-card';
+import { measureElementLayoutHeight } from '../utils/virtual-scroll-dom';
 import { TextWithPlaceholder } from '../types/feature';
 
 /**
@@ -203,12 +203,7 @@ export class BaseElementComponent<T extends Element = Element, K extends Angular
     }
 
     calcHeight(): number {
-        const blockCard = getBlockCardByNativeElement(this.nativeElement);
-        const target = blockCard || this.nativeElement;
-        const computedStyle = getComputedStyle(target);
-        const height =
-            Math.ceil(target.getBoundingClientRect().height) + parseFloat(computedStyle.marginTop) + parseFloat(computedStyle.marginBottom);
-        return height;
+        return measureElementLayoutHeight(this.nativeElement) ?? 0;
     }
 }
 

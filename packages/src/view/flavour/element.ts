@@ -5,7 +5,7 @@ import { BaseFlavour } from './base';
 import { addAfterViewInitQueue, ListRender } from '../render/list-render';
 import { ELEMENT_TO_NODE, NODE_TO_ELEMENT } from 'slate-dom';
 import { ELEMENT_TO_COMPONENT } from '../../utils/weak-maps';
-import { getBlockCardByNativeElement } from '../../components/block-card/block-card';
+import { measureElementLayoutHeight } from '../../utils/virtual-scroll-dom';
 
 export const DEFAULT_ELEMENT_HEIGHT = 24;
 
@@ -124,12 +124,7 @@ export abstract class BaseElementFlavour<T extends Element = Element, K extends 
     }
 
     calcHeight(): number {
-        const blockCard = getBlockCardByNativeElement(this.nativeElement);
-        const target = blockCard || this.nativeElement;
-        const computedStyle = getComputedStyle(target);
-        const height =
-            Math.ceil(target.getBoundingClientRect().height) + parseFloat(computedStyle.marginTop) + parseFloat(computedStyle.marginBottom);
-        return height;
+        return measureElementLayoutHeight(this.nativeElement) ?? 0;
     }
 
     abstract render(): void;

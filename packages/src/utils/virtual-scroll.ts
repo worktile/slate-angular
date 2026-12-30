@@ -8,8 +8,10 @@ import { VirtualScrollDebugOverlay } from '../components/editable/debug';
 import { getBlockCardByNativeElement } from '../components/block-card/block-card';
 import { roundTo } from './number';
 import { SlateVirtualScrollConfig } from '../types/editable';
+import { createVirtualScrollHost, parseCssPixels, resolveBlockMeasureTarget, VirtualScrollHost } from './virtual-scroll-dom';
 
 export * from './virtual-scroll-math';
+export * from './virtual-scroll-dom';
 
 export const VIRTUAL_TOP_HEIGHT_CLASS_NAME = 'virtual-top-height';
 
@@ -84,12 +86,30 @@ export const clearMinHeightByElement = (editor: AngularEditor, element: Element)
     }
 };
 
+export const resolveVirtualScrollHost = (editor: AngularEditor, configOverride?: SlateVirtualScrollConfig | null): VirtualScrollHost => {
+    const config = configOverride ?? EDITOR_TO_VIRTUAL_SCROLL_CONFIG.get(editor);
+    let win: Window | null = null;
+    try {
+        win = AngularEditor.getWindow(editor);
+    } catch {
+        win = typeof window !== 'undefined' ? window : null;
+    }
+    return createVirtualScrollHost(config?.scrollContainer ?? null, win);
+};
+
 export const calcHeightByElement = (editor: AngularEditor, element: Element) => {
-    const view = ELEMENT_TO_COMPONENT.get(element);
+    const view = ELEMENT_TO_COMPONENT.get(element) as BaseElementComponent | BaseElementFlavour | undefined;
     if (!view) {
         return;
     }
-    const height = (view as BaseElementComponent | BaseElementFlavour).calcHeight();
+    const target = resolveBlockMeasureTarget(view.nativeElement);
+    if (!target || !target.isConnected) {
+        return;
+    }
+    const height = view.calcHeight();
+    if (!isValidNumber(height) || height < 0) {
+        return;
+    }
     cacheHeightByElement(editor, element, height);
     return height;
 };
@@ -119,7 +139,22 @@ export const getBusinessTop = (editor: AngularEditor) => {
 };
 
 export const getViewportHeight = (editor: AngularEditor) => {
-    return EDITOR_TO_VIEWPORT_HEIGHT.get(editor) ?? window.innerHeight;
+    const cached = EDITOR_TO_VIEWPORT_HEIGHT.get(editor);
+    if (typeof cached === 'number' && cached > 0) {
+        return cached;
+    }
+    const host = resolveVirtualScrollHost(editor);
+    const hostHeight = host.getViewportHeight();
+    if (hostHeight > 0) {
+        return hostHeight;
+    }
+    let win: Window | null = null;
+    try {
+        win = AngularEditor.getWindow(editor);
+    } catch {
+        win = typeof window !== 'undefined' ? window : null;
+    }
+    return win?.innerHeight || 0;
 };
 
 export const getScrollContainer = (editor: AngularEditor) => {
@@ -169,26 +204,34 @@ export const calculateAccumulatedTopHeight = (editor: AngularEditor, startIndex:
 };
 
 export const calcBusinessTop = (editor: AngularEditor) => {
-    const editable = AngularEditor.toDOMNode(editor, editor);
-    const virtualTopElement = editable.querySelector(`.${VIRTUAL_TOP_HEIGHT_CLASS_NAME}`) as HTMLElement;
-    const virtualTopBoundingTop = virtualTopElement?.getBoundingClientRect()?.top ?? 0;
-    const virtualScrollConfig = EDITOR_TO_VIRTUAL_SCROLL_CONFIG.get(editor);
-    const scrollContainer = virtualScrollConfig?.scrollContainer;
-    const viewportBoundingTop = scrollContainer?.getBoundingClientRect()?.top ?? 0;
-    const businessTop = Math.ceil(virtualTopBoundingTop) + Math.ceil(virtualScrollConfig!.scrollTop) - Math.floor(viewportBoundingTop);
-    EDITOR_TO_BUSINESS_TOP.set(editor, businessTop);
-    if (isDebug) {
+    let editable: HTMLElement | null = null;
+    try {
+        editable = AngularEditor.toDOMNode(editor, editor);
+    } catch {
+        return 0;
+    }
+    const virtualTopElement = editable.querySelector(`.${VIRTUAL_TOP_HEIGHT_CLASS_NAME}`) as HTMLElement | null;
+    const anchorElement = virtualTopElement ?? editable;
+    if (!anchorElement.isConnected) {
+        return 0;
+    }
+    const host = resolveVirtualScrollHost(editor);
+    let anchorBoundingTop = anchorElement.getBoundingClientRect().top;
+    if (!virtualTopElement) {
+        const view = editable.ownerDocument?.defaultView ?? (typeof window !== 'undefined' ? window : null);
+        const paddingTop = parseCssPixels(view?.getComputedStyle(editable).paddingTop);
+        anchorBoundingTop += (editable.clientTop || 0) + paddingTop;
+    }
+    const viewportTop = host.getViewportTop();
+    const liveScrollTop = host.getScrollTop();
+    const businessTop = Math.max(0, roundTo(anchorBoundingTop - viewportTop + liveScrollTop, 1));
+    if (virtualTopElement) {
+        EDITOR_TO_BUSINESS_TOP.set(editor, businessTop);
+    }
+    if (isDebug && virtualTopElement) {
         debugLog('log', 'calcBusinessTop: ', businessTop);
         virtualTopElement.setAttribute('data-business-top', businessTop.toString());
     }
-    console.log(
-        'virtualTopBoundingTop: ',
-        virtualTopBoundingTop,
-        'virtualScrollConfig.scrollTop: ',
-        virtualScrollConfig!.scrollTop,
-        'viewportBoundingTop: ',
-        viewportBoundingTop
-    );
     return businessTop;
 };
 
