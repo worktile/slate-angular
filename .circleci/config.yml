@@ -13,7 +13,7 @@ jobs:
                   node --version
                   google-chrome --version
                   which google-chrome
-            - run: corepack enable && corepack prepare pnpm@11.29.1 --activate
+            - run: sudo corepack enable && corepack prepare pnpm@11.29.1 --activate
             - restore_cache:
                   key: slate-angular-{{ .Branch }}-{{ checksum "pnpm-lock.yaml" }}
             - run: pnpm install --frozen-lockfile
