@@ -9,6 +9,8 @@ import { getBlockCardByNativeElement } from '../components/block-card/block-card
 import { roundTo } from './number';
 import { SlateVirtualScrollConfig } from '../types/editable';
 
+export * from './virtual-scroll-math';
+
 export const VIRTUAL_TOP_HEIGHT_CLASS_NAME = 'virtual-top-height';
 
 export const VIRTUAL_BOTTOM_HEIGHT_CLASS_NAME = 'virtual-bottom-height';
