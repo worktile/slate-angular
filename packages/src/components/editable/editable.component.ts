@@ -795,7 +795,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         return null;
     }
 
-    private measureMountedBlockHeights(onlyKeysMissingFrom?: ReadonlySet<string>): boolean {
+    private measureMountedBlockHeights(expectedHeights?: readonly number[], previousMountedKeys?: ReadonlySet<string>): boolean {
         let hasChanged = false;
         for (let i = 0; i < this.inViewportChildren.length; i++) {
             const element = this.inViewportChildren[i];
@@ -803,12 +803,11 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 continue;
             }
             const key = AngularEditor.findKey(this.editor, element).id;
-            const previousHeight = getCachedHeightByElement(this.editor, element);
-            if (onlyKeysMissingFrom && onlyKeysMissingFrom.has(key) && previousHeight !== null) {
+            if (previousMountedKeys?.has(key) && this.keyHeightMap.has(key)) {
                 continue;
             }
             const measuredHeight = calcHeightByElement(this.editor, element);
-            if (typeof measuredHeight === 'number' && measuredHeight !== previousHeight) {
+            if (expectedHeights && typeof measuredHeight === 'number' && measuredHeight !== expectedHeights[this.inViewportIndics[i]]) {
                 hasChanged = true;
             }
         }
@@ -899,27 +898,12 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         }
 
         const host = resolveVirtualScrollHost(this.editor, this.virtualScrollConfig);
-        const viewportHeight = getViewportHeight(this.editor);
         const isFromScrollTo = !!EDITOR_TO_IS_FROM_SCROLL_TO.get(this.editor);
         const liveScrollTop = host.getScrollTop();
         const projectedAnchor =
             !this.useSyntheticConfigScrollTop && !isFromScrollTo && !this.isDraggingScrollbar
                 ? projectAnchorOffsetForScroll(this.baselineAnchor, this.baselineScrollTop, liveScrollTop)
                 : null;
-
-        const visibleStates = this.editor.getAllVisibleStates();
-        if (this.inViewportIndics.length > 0) {
-            const snapshot = buildHeightsAndAccumulatedHeights(this.editor, visibleStates);
-            const firstRendered = this.inViewportIndics[0];
-            const lastRendered = this.inViewportIndics[this.inViewportIndics.length - 1];
-            const exactTopHeight = roundTo(snapshot.accumulatedHeights[firstRendered] ?? 0, 1);
-            const exactBottomHeight = roundTo(
-                Math.max(0, snapshot.totalHeight - (snapshot.accumulatedHeights[lastRendered + 1] ?? 0)),
-                1
-            );
-            this.setVirtualSpaceHeight(exactTopHeight, exactBottomHeight);
-            this.setTopHeightDebugInfo(exactTopHeight, firstRendered - 1);
-        }
 
         if (projectedAnchor) {
             const anchorRect = this.measureBlockRectByKey(host, projectedAnchor.key);
@@ -1060,20 +1044,13 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 this.measureMountedBlockHeights();
             }
 
-            const beforeRects =
-                this.listRender.initialized && effectiveMode !== 'init' && effectiveMode !== 'resize'
-                    ? this.measureMountedBlockRects(host)
-                    : [];
-
-            if (effectiveMode === 'mutation' && !isFromScrollTo && !this.isDraggingScrollbar && currentScrollTop > 0) {
-                candidateAnchor = selectVisualAnchor(beforeRects, viewportHeight);
+            let beforeRects: RenderedBlockRect[] = [];
+            if (effectiveMode === 'mutation' && this.listRender.initialized) {
+                beforeRects = this.measureMountedBlockRects(host);
+                if (!isFromScrollTo && !this.isDraggingScrollbar && currentScrollTop > 0) {
+                    candidateAnchor = selectVisualAnchor(beforeRects, viewportHeight);
+                }
             }
-
-            const previousMountedKeys = new Set<string>();
-            for (let i = 0; i < this.inViewportChildren.length; i++) {
-                previousMountedKeys.add(AngularEditor.findKey(this.editor, this.inViewportChildren[i]).id);
-            }
-            const previousFirstIndex = this.inViewportIndics.length > 0 ? this.inViewportIndics[0] : -1;
 
             const visibleStates = this.editor.getAllVisibleStates();
             const businessTop = this.useSyntheticConfigScrollTop
@@ -1123,9 +1100,13 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 Math.abs(currentTopSpacer - windowResult.topHeight) <= 0.5 &&
                 Math.abs(currentBottomSpacer - windowResult.bottomHeight) <= 0.5;
 
-            if (effectiveMode === 'scroll' && this.listRender.initialized && sameIndices && spacersMatch) {
-                this.updateBaselineAnchor(host, viewportHeight);
-                break;
+            let previousMountedKeys: Set<string> | undefined;
+            if (effectiveMode === 'scroll' && this.listRender.initialized) {
+                if (sameIndices && spacersMatch) {
+                    break;
+                }
+                beforeRects = this.measureMountedBlockRects(host);
+                previousMountedKeys = new Set(this.inViewportChildren.map(child => AngularEditor.findKey(this.editor, child).id));
             }
 
             if (!sameIndices) {
@@ -1137,26 +1118,14 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             for (let i = 0; i < nextChildren.length; i++) {
                 nextMountedKeys.add(AngularEditor.findKey(this.editor, nextChildren[i]).id);
             }
+            const previousFirstIndex = this.inViewportIndics[0] ?? -1;
             const addedBlocksAbovePreviousFirst =
                 previousFirstIndex >= 0 && windowResult.indices.length > 0 && windowResult.indices[0] < previousFirstIndex;
 
             let anchor: VisualAnchorSnapshot | null = null;
-            if (effectiveMode === 'resize') {
-                anchor = preSlicedAnchor && nextMountedKeys.has(preSlicedAnchor.key) ? preSlicedAnchor : null;
-            } else if (effectiveMode === 'mutation') {
-                anchor = preSlicedAnchor
-                    ? nextMountedKeys.has(preSlicedAnchor.key)
-                        ? preSlicedAnchor
-                        : null
-                    : this.pickVisualAnchor(
-                          effectiveMode,
-                          beforeRects,
-                          viewportHeight,
-                          nextMountedKeys,
-                          currentScrollTop,
-                          addedBlocksAbovePreviousFirst
-                      );
-            } else {
+            if (preSlicedAnchor) {
+                anchor = nextMountedKeys.has(preSlicedAnchor.key) ? preSlicedAnchor : null;
+            } else if (effectiveMode !== 'resize') {
                 anchor = this.pickVisualAnchor(
                     effectiveMode,
                     beforeRects,
@@ -1169,7 +1138,9 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
             this.inViewportIndics = windowResult.indices;
             this.inViewportChildren = nextChildren;
+            // Spacers only cover blocks outside the window, so measuring mounted blocks won't change them.
             this.setVirtualSpaceHeight(windowResult.topHeight, windowResult.bottomHeight);
+            this.setTopHeightDebugInfo(windowResult.topHeight, (windowResult.indices[0] ?? 0) - 1);
 
             if (!this.listRender.initialized) {
                 this.listRender.initialize(nextChildren, this.editor, this.context, windowResult.indices);
@@ -1180,24 +1151,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 this.listRender.update(nextChildren, this.editor, this.context, windowResult.indices);
             }
 
-            this.measureMountedBlockHeights(effectiveMode === 'scroll' ? previousMountedKeys : undefined);
+            const heightsChanged = this.measureMountedBlockHeights(heightsSnapshot.heights, previousMountedKeys);
             this.syncMountedBlockResizeObservation();
-
-            const reconciledSnapshot = buildHeightsAndAccumulatedHeights(this.editor, visibleStates);
-            if (windowResult.indices.length > 0) {
-                const firstRendered = windowResult.indices[0];
-                const lastRendered = windowResult.indices[windowResult.indices.length - 1];
-                const exactTopHeight = roundTo(reconciledSnapshot.accumulatedHeights[firstRendered] ?? 0, 1);
-                const exactBottomHeight = roundTo(
-                    Math.max(0, reconciledSnapshot.totalHeight - (reconciledSnapshot.accumulatedHeights[lastRendered + 1] ?? 0)),
-                    1
-                );
-                this.setVirtualSpaceHeight(exactTopHeight, exactBottomHeight);
-                this.setTopHeightDebugInfo(exactTopHeight, firstRendered - 1);
-            } else {
-                this.setVirtualSpaceHeight(0, 0);
-                this.setTopHeightDebugInfo(0, -1);
-            }
 
             if (anchor && !this.useSyntheticConfigScrollTop) {
                 const nextAnchorRect = this.measureBlockRectByKey(host, anchor.key);
@@ -1214,16 +1169,20 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 }
             }
 
-            if (!this.useSyntheticConfigScrollTop) {
-                const finalLiveScrollTop = host.getScrollTop();
-                if (Math.abs(finalLiveScrollTop - prePassLiveScrollTop) > 0.5) {
-                    this.scrollEchoGuard.recordProgrammaticScroll(finalLiveScrollTop);
-                }
+            if (this.useSyntheticConfigScrollTop) {
+                break;
+            }
+            const postScrollTop = host.getScrollTop();
+            if (Math.abs(postScrollTop - prePassLiveScrollTop) > 0.5) {
+                this.scrollEchoGuard.recordProgrammaticScroll(postScrollTop);
             }
 
-            if (pass === 0 && !this.useSyntheticConfigScrollTop && windowResult.indices.length > 0) {
-                const postScrollTop = host.getScrollTop();
+            if (pass === 0 && windowResult.indices.length > 0) {
                 const postBusinessTop = calcBusinessTop(this.editor);
+                if (!heightsChanged && postScrollTop === sliceScrollTop && postBusinessTop === businessTop) {
+                    break;
+                }
+                const reconciledSnapshot = heightsChanged ? buildHeightsAndAccumulatedHeights(this.editor, visibleStates) : heightsSnapshot;
                 const visibleCoverageCheck = calculateViewportWindow({
                     scrollTop: postScrollTop,
                     businessTop: postBusinessTop,
