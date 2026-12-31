@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, ViewChild } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { createEditor, Element, Transforms } from 'slate';
+import { createEditor, Editor, Element, Transforms } from 'slate';
 import { AngularEditor } from '../../plugins/angular-editor';
 import { withAngular } from '../../plugins/with-angular';
 import { configureBasicEditableTestingModule } from '../../testing';
@@ -712,6 +712,254 @@ describe('SlateEditable Virtual Scroll (Single-Ledger Window & Visual Anchor Loc
         await waitFrames();
         expect(editableEl.querySelectorAll('[data-slate-node="element"]').length).toBe(40);
 
+        fixture.destroy();
+    });
+
+    it('should keep synchronous peak mounted block count bounded (no 200+ offscreen burst) when narrowing width after scrolling 30 screens of long paragraphs', async () => {
+        const container = createScroller(1185, 900);
+        const fixture = TestBed.createComponent(VirtualScrollEditableSpecHostComponent);
+        const hostComp = fixture.componentInstance;
+        hostComp.editor.getRoughHeight = () => 34;
+
+        const longParagraphText =
+            '这是一段用于模拟真实知识库长文档折行测量的百字长段落文本，在较宽全宽布局下占据多行高度，切换为标准窄宽布局后折行行数进一步增加，用于验证清空高度缓存重排时的同步挂载峰值开销。'.repeat(
+                3
+            );
+        hostComp.value = Array.from(
+            { length: 500 },
+            (_, i) =>
+                ({
+                    type: 'paragraph',
+                    children: [{ text: `[P${i}] ${longParagraphText}` }]
+                }) as any
+        );
+        hostComp.virtualScrollConfig = {
+            enabled: true,
+            scrollTop: 0,
+            scrollContainer: container
+        };
+
+        container.appendChild(fixture.nativeElement);
+        const unlisten = wireContainerScroll(container, hostComp, fixture);
+        fixture.detectChanges();
+        await fixture.whenStable();
+        await waitFrames();
+
+        // Scroll downward 550px × 30 steps so upper ~150+ long paragraphs are measured well above 34px roughHeight
+        for (let step = 0; step < 30; step++) {
+            container.scrollTop += 550;
+            await waitFrames(window, 1);
+        }
+        await waitFrames(window, 3);
+        fixture.detectChanges();
+
+        const containerTop = container.getBoundingClientRect().top;
+        const preResizeIndices: number[] = (hostComp.editableComponent as any).inViewportIndics;
+        const preResizeCount = preResizeIndices.length;
+        let anchorEl: Element | null = null;
+        let expectedOffset = 0;
+        for (const idx of preResizeIndices) {
+            const candidate = hostComp.editor.children[idx] as Element;
+            const rect = AngularEditor.toDOMNode(hostComp.editor, candidate).getBoundingClientRect();
+            if (rect.bottom - containerTop > 0 && rect.top - containerTop < 900) {
+                anchorEl = candidate;
+                expectedOffset = rect.top - containerTop;
+                break;
+            }
+        }
+        expect(anchorEl).not.toBeNull();
+
+        // Instrument listRender.update to capture synchronous peak mounted block count across ALL intermediate passes
+        const editableEl = AngularEditor.toDOMNode(hostComp.editor, hostComp.editor);
+        let synchronousPeakMountedCount = editableEl.querySelectorAll('[data-slate-node="element"]').length;
+        const origListUpdate = hostComp.editableComponent.listRender.update.bind(hostComp.editableComponent.listRender);
+        spyOn(hostComp.editableComponent.listRender, 'update').and.callFake((...args: any[]) => {
+            const passedChildren = args[0] as unknown[];
+            synchronousPeakMountedCount = Math.max(synchronousPeakMountedCount, passedChildren.length);
+            const res = (origListUpdate as any)(...args);
+            const domCount = editableEl.querySelectorAll('[data-slate-node="element"]').length;
+            synchronousPeakMountedCount = Math.max(synchronousPeakMountedCount, domCount);
+            return res;
+        });
+
+        // Switch width from 1185px -> 870px (standard Wiki width switch) and then 870px -> 620px
+        container.style.width = '870px';
+        await waitFrames(window, 4);
+        fixture.detectChanges();
+
+        const midOffset = AngularEditor.toDOMNode(hostComp.editor, anchorEl!).getBoundingClientRect().top - containerTop;
+        expect(Math.abs(midOffset - expectedOffset)).toBeLessThanOrEqual(0.5);
+
+        container.style.width = '620px';
+        await waitFrames(window, 4);
+        fixture.detectChanges();
+
+        const finalOffset = AngularEditor.toDOMNode(hostComp.editor, anchorEl!).getBoundingClientRect().top - containerTop;
+        expect(Math.abs(finalOffset - expectedOffset)).toBeLessThanOrEqual(0.5);
+
+        // Peak synchronous mounted blocks MUST remain bounded near normal single-window size (never spiking to 200+ blocks)
+        expect(synchronousPeakMountedCount).toBeLessThanOrEqual(Math.max(preResizeCount + 10, 50));
+
+        unlisten();
+        fixture.destroy();
+    });
+
+    it('should lock reading block across 48-block batch collab inserts/deletes and section folds (with & without cursor) while keeping local edit auto-scroll', async () => {
+        const container = createScroller(420, 320);
+        const fixture = TestBed.createComponent(VirtualScrollEditableSpecHostComponent);
+        const hostComp = fixture.componentInstance;
+        hostComp.editor.getRoughHeight = () => 32;
+
+        hostComp.value = Array.from(
+            { length: 360 },
+            (_, i) =>
+                ({
+                    type: 'sized-block',
+                    customHeight: 32,
+                    children: [{ text: `p${i}` }]
+                }) as any
+        );
+        hostComp.virtualScrollConfig = {
+            enabled: true,
+            scrollTop: 0,
+            scrollContainer: container
+        };
+
+        container.appendChild(fixture.nativeElement);
+        const unlisten = wireContainerScroll(container, hostComp, fixture);
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        // Scroll to 4740px: p148 (148 * 32 = 4736px) sits at -4px relative to viewport top (partially clipped top line!)
+        container.scrollTop = 4740;
+        await waitFrames(window, 3);
+        fixture.detectChanges();
+
+        const containerTop = container.getBoundingClientRect().top;
+        const p148 = hostComp.editor.children[148] as Element;
+        const initialP148Offset = AngularEditor.toDOMNode(hostComp.editor, p148).getBoundingClientRect().top - containerTop;
+        expect(initialP148Offset).toBe(-4);
+
+        // 1. No selection: remote-style batch insert of 48 blocks at [0..47]
+        Editor.withoutNormalizing(hostComp.editor, () => {
+            for (let k = 0; k < 48; k++) {
+                hostComp.editor.apply({
+                    type: 'insert_node',
+                    path: [k],
+                    node: { type: 'sized-block', customHeight: 32, children: [{ text: `remote-ins-${k}` }] } as any
+                });
+            }
+        });
+        fixture.detectChanges();
+        await waitFrames(window, 3);
+
+        expect(hostComp.editor.children[196]).toBe(p148);
+        expect(
+            Math.abs(AngularEditor.toDOMNode(hostComp.editor, p148).getBoundingClientRect().top - containerTop - initialP148Offset)
+        ).toBeLessThanOrEqual(0.5);
+
+        // 2. No selection: remote-style batch delete of 48 blocks at [0]
+        Editor.withoutNormalizing(hostComp.editor, () => {
+            for (let k = 0; k < 48; k++) {
+                hostComp.editor.apply({
+                    type: 'remove_node',
+                    path: [0],
+                    node: hostComp.editor.children[0]
+                });
+            }
+        });
+        fixture.detectChanges();
+        await waitFrames(window, 3);
+
+        expect(hostComp.editor.children[148]).toBe(p148);
+        expect(
+            Math.abs(AngularEditor.toDOMNode(hostComp.editor, p148).getBoundingClientRect().top - containerTop - initialP148Offset)
+        ).toBeLessThanOrEqual(0.5);
+
+        // 3. Heading fold above viewport hiding 48 blocks [40..87]
+        let foldedAbove = true;
+        hostComp.editor.getAllVisibleStates = () =>
+            hostComp.editor.children.map((_, idx) => (foldedAbove && idx >= 40 && idx < 88 ? false : true));
+        hostComp.editableComponent.forceRender();
+        fixture.detectChanges();
+        await waitFrames(window, 3);
+
+        expect(
+            Math.abs(AngularEditor.toDOMNode(hostComp.editor, p148).getBoundingClientRect().top - containerTop - initialP148Offset)
+        ).toBeLessThanOrEqual(0.5);
+
+        foldedAbove = false;
+        hostComp.editableComponent.forceRender();
+        fixture.detectChanges();
+        await waitFrames(window, 3);
+        expect(
+            Math.abs(AngularEditor.toDOMNode(hostComp.editor, p148).getBoundingClientRect().top - containerTop - initialP148Offset)
+        ).toBeLessThanOrEqual(0.5);
+
+        // 4. Active collapsed cursor in p148 (with p148 top at -4px so default scrollIntoView block:'center' would jump to p143/p136 if triggered!)
+        AngularEditor.focus(hostComp.editor);
+        Transforms.select(hostComp.editor, { path: [148, 0], offset: 2 });
+        fixture.detectChanges();
+        await waitFrames(window, 3);
+        // Re-position to -4px after initial selection focus
+        container.scrollTop = 4740;
+        await waitFrames(window, 3);
+        expect(AngularEditor.toDOMNode(hostComp.editor, p148).getBoundingClientRect().top - containerTop).toBe(-4);
+
+        // Apply remote-style batch insert of 48 blocks at [0..47] WITHOUT set_selection
+        Editor.withoutNormalizing(hostComp.editor, () => {
+            for (let k = 0; k < 48; k++) {
+                hostComp.editor.apply({
+                    type: 'insert_node',
+                    path: [k],
+                    node: { type: 'sized-block', customHeight: 32, children: [{ text: `remote-cursor-ins-${k}` }] } as any
+                });
+            }
+        });
+        fixture.detectChanges();
+        await waitFrames(window, 4);
+
+        expect(hostComp.editor.selection).toEqual({
+            anchor: { path: [196, 0], offset: 2 },
+            focus: { path: [196, 0], offset: 2 }
+        });
+        expect(
+            Math.abs(AngularEditor.toDOMNode(hostComp.editor, p148).getBoundingClientRect().top - containerTop - -4)
+        ).toBeLessThanOrEqual(0.5);
+
+        // Apply remote-style batch delete of 48 blocks IMMEDIATELY above p148 (path: [148] × 48, sliding p148 from 196 -> 148)
+        Editor.withoutNormalizing(hostComp.editor, () => {
+            for (let k = 0; k < 48; k++) {
+                hostComp.editor.apply({
+                    type: 'remove_node',
+                    path: [148],
+                    node: hostComp.editor.children[148]
+                });
+            }
+        });
+        fixture.detectChanges();
+        await waitFrames(window, 4);
+
+        expect(hostComp.editor.selection).toEqual({
+            anchor: { path: [148, 0], offset: 2 },
+            focus: { path: [148, 0], offset: 2 }
+        });
+        expect(
+            Math.abs(AngularEditor.toDOMNode(hostComp.editor, p148).getBoundingClientRect().top - containerTop - -4)
+        ).toBeLessThanOrEqual(0.5);
+
+        // 5. Local user typing when cursor is scrolled offscreen MUST still auto-scroll back to cursor block!
+        container.scrollTop = 600;
+        await waitFrames(window, 3);
+        expect((hostComp.editableComponent as any).inViewportIndics.includes(148)).toBeFalse();
+
+        Editor.insertText(hostComp.editor, '!');
+        fixture.detectChanges();
+        await waitFrames(window, 4);
+        expect(container.scrollTop).toBeGreaterThan(4000);
+        expect((hostComp.editableComponent as any).inViewportIndics.includes(148)).toBeTrue();
+
+        unlisten();
         fixture.destroy();
     });
 });

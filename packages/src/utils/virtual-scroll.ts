@@ -178,13 +178,31 @@ export const getCachedHeightByElement = (editor: AngularEditor, element: Element
     return null;
 };
 
-export const buildHeightsAndAccumulatedHeights = (editor: AngularEditor, visibleStates: boolean[]) => {
+export const buildHeightsAndAccumulatedHeights = (editor: AngularEditor, visibleStates: boolean[], targetKey?: string) => {
     const children = (editor.children || []) as Element[];
-    return buildVirtualHeights({
+    const heightsMap = ELEMENT_KEY_TO_HEIGHTS.get(editor);
+    let targetIndex = -1;
+    let currentIndexKey = '';
+    const snapshot = buildVirtualHeights({
         count: children.length,
         visibleStates,
-        isFloating: index => editor.isFloating(children[index]),
-        getCachedHeight: index => getCachedHeightByElement(editor, children[index]),
+        isFloating: index => {
+            currentIndexKey = AngularEditor.findKey(editor, children[index]).id;
+            if (targetKey && targetIndex === -1 && visibleStates[index] !== false && currentIndexKey === targetKey) {
+                targetIndex = index;
+            }
+            return editor.isFloating(children[index]);
+        },
+        getCachedHeight: () => {
+            const height = heightsMap?.get(currentIndexKey);
+            if (typeof height === 'number') {
+                return height;
+            }
+            if (heightsMap?.has(currentIndexKey)) {
+                console.error('getBlockHeight: invalid height value', currentIndexKey, height);
+            }
+            return null;
+        },
         getRoughHeight: index => {
             try {
                 return editor.getRoughHeight(children[index]);
@@ -194,6 +212,10 @@ export const buildHeightsAndAccumulatedHeights = (editor: AngularEditor, visible
             }
         }
     });
+    return {
+        ...snapshot,
+        targetIndex
+    };
 };
 
 export const calculateAccumulatedTopHeight = (editor: AngularEditor, startIndex: number, visibleStates: boolean[]) => {
