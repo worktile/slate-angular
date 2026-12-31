@@ -13,12 +13,13 @@ jobs:
                   node --version
                   google-chrome --version
                   which google-chrome
+            - run: sudo corepack enable && corepack prepare pnpm@11.29.1 --activate
             - restore_cache:
-                  key: slate-angular-{{ .Branch }}-{{ checksum "package-lock.json" }}
-            - run: npm ci --force
+                  key: slate-angular-{{ .Branch }}-{{ checksum "pnpm-lock.yaml" }}
+            - run: pnpm install --frozen-lockfile
             - save_cache:
-                  key: slate-angular-{{ .Branch }}-{{ checksum "package-lock.json" }}
+                  key: slate-angular-{{ .Branch }}-{{ checksum "pnpm-lock.yaml" }}
                   paths:
-                      - 'node_modules'
+                      - '~/.local/share/pnpm/store'
             - run: npm run test -- --no-watch --no-progress --browsers=ChromeHeadlessCI
             - run: npm run report-coverage
