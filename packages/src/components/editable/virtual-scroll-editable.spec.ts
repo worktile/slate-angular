@@ -7,6 +7,8 @@ import { configureBasicEditableTestingModule } from '../../testing';
 import { SlateVirtualScrollConfig } from '../../types/editable';
 import {
     buildHeightsAndAccumulatedHeights,
+    EDITOR_TO_IS_FROM_SCROLL_TO,
+    scrollToElement,
     VIRTUAL_BOTTOM_HEIGHT_CLASS_NAME,
     VIRTUAL_TOP_HEIGHT_CLASS_NAME
 } from '../../utils/virtual-scroll';
@@ -80,6 +82,31 @@ const waitFrames = (win: Window = window, count = 2): Promise<void> => {
             win.requestAnimationFrame(() => next(left - 1));
         };
         next(count);
+    });
+};
+
+const waitUntil = (predicate: () => boolean, win: Window = window, maxFrames = 120): Promise<boolean> => {
+    return new Promise(resolve => {
+        let frames = 0;
+        const step = () => {
+            let matched = false;
+            try {
+                matched = predicate();
+            } catch {
+                matched = false;
+            }
+            if (matched) {
+                resolve(true);
+                return;
+            }
+            if (frames >= maxFrames) {
+                resolve(false);
+                return;
+            }
+            frames += 1;
+            win.requestAnimationFrame(step);
+        };
+        step();
     });
 };
 
@@ -899,6 +926,208 @@ describe('SlateEditable Virtual Scroll (Single-Ledger Window & Visual Anchor Loc
             expect(Math.abs(anchorAfterBelowGrowth - anchorBeforeBelowGrowth)).toBeLessThanOrEqual(0.5);
             expect(Math.abs(container.scrollTop - scrollTopBeforeBelowGrowth)).toBeLessThanOrEqual(0.5);
         }
+
+        unlisten();
+        fixture.destroy();
+    });
+
+    it('should converge scrollToElement to the target DOM top while preserving business offset and handle end-of-document maxScrollTop clamp', async () => {
+        const container = createScroller(360, 240);
+        const fixture = TestBed.createComponent(VirtualScrollEditableSpecHostComponent);
+        const hostComp = fixture.componentInstance;
+        hostComp.editor.getRoughHeight = () => 34;
+        hostComp.value = Array.from(
+            { length: 80 },
+            (_, i) =>
+                ({
+                    type: 'sized-block',
+                    customHeight: 120,
+                    children: [{ text: `Scroll target row ${i}` }]
+                }) as any
+        );
+        hostComp.virtualScrollConfig = {
+            enabled: true,
+            scrollTop: 0,
+            scrollContainer: container
+        };
+
+        container.appendChild(fixture.nativeElement);
+        const unlisten = wireContainerScroll(container, hostComp, fixture);
+        fixture.detectChanges();
+        await fixture.whenStable();
+        await waitFrames(window, 3);
+
+        const target = hostComp.editor.children[40] as Element;
+        let scrollToCalls = 0;
+        scrollToElement(hostComp.editor, target, top => {
+            scrollToCalls += 1;
+            container.scrollTop = Math.max(0, top - 52);
+        });
+
+        const converged = await waitUntil(() => {
+            const indices: number[] = (hostComp.editableComponent as any).inViewportIndics;
+            if (!indices.includes(40) || EDITOR_TO_IS_FROM_SCROLL_TO.get(hostComp.editor) !== false) {
+                return false;
+            }
+            const rect = AngularEditor.toDOMNode(hostComp.editor, target).getBoundingClientRect();
+            return Math.abs(rect.top - container.getBoundingClientRect().top - 52) <= 0.5;
+        });
+        expect(converged).toBeTrue();
+        expect(scrollToCalls).toBeGreaterThan(1);
+        expect(container.scrollTop).toBeGreaterThan(2000);
+
+        // Near end of document, convergence must stop at maxScrollTop clamp with the last block visible (never spin forever).
+        const lastTarget = hostComp.editor.children[79] as Element;
+        scrollToElement(hostComp.editor, lastTarget, top => {
+            container.scrollTop = Math.max(0, top - 52);
+        });
+        const lastVisible = await waitUntil(() => {
+            const indices: number[] = (hostComp.editableComponent as any).inViewportIndics;
+            if (!indices.includes(79) || EDITOR_TO_IS_FROM_SCROLL_TO.get(hostComp.editor) !== false) {
+                return false;
+            }
+            const rect = AngularEditor.toDOMNode(hostComp.editor, lastTarget).getBoundingClientRect();
+            const relativeTop = rect.top - container.getBoundingClientRect().top;
+            return relativeTop >= 0 && relativeTop < 240;
+        });
+        expect(lastVisible).toBeTrue();
+
+        unlisten();
+        fixture.destroy();
+    });
+
+    it('should converge scrollToElement in window page-scroll mode and preserve business offset', async () => {
+        const iframe = document.createElement('iframe');
+        Object.assign(iframe.style, { width: '400px', height: '240px', border: '0' });
+        sandbox.appendChild(iframe);
+
+        const iframeWin = iframe.contentWindow!;
+        const iframeDoc = iframe.contentDocument!;
+        iframeDoc.open();
+        iframeDoc.write(`<!DOCTYPE html>
+            <html>
+            <head>
+                <style>
+                    html { margin: 0; padding: 0; }
+                    body { margin: 0; padding: 0; }
+                    .vs-step3-editable { display: block; }
+                </style>
+            </head>
+            <body>
+                <div style="height: 120px;">Header</div>
+                <div id="mount-point"></div>
+            </body>
+            </html>`);
+        iframeDoc.close();
+
+        const fixture = TestBed.createComponent(VirtualScrollEditableSpecHostComponent);
+        const hostComp = fixture.componentInstance;
+        hostComp.editor.getRoughHeight = () => 34;
+        hostComp.value = Array.from(
+            { length: 70 },
+            (_, i) =>
+                ({
+                    type: 'sized-block',
+                    customHeight: 120,
+                    children: [{ text: `Window target row ${i}` }]
+                }) as any
+        );
+        hostComp.virtualScrollConfig = {
+            enabled: true,
+            scrollTop: 0,
+            scrollContainer: null
+        };
+
+        iframeDoc.getElementById('mount-point')!.appendChild(fixture.nativeElement);
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        const onWinScroll = () => {
+            hostComp.virtualScrollConfig = {
+                enabled: true,
+                scrollTop: iframeWin.scrollY,
+                scrollContainer: null
+            };
+            fixture.detectChanges();
+        };
+        iframeWin.addEventListener('scroll', onWinScroll);
+        await waitFrames(iframeWin, 3);
+        await waitFrames(window, 2);
+
+        const target = hostComp.editor.children[35] as Element;
+        scrollToElement(hostComp.editor, target, top => {
+            iframeWin.scrollTo(0, Math.max(0, top - 52));
+        });
+
+        const converged = await waitUntil(
+            () => {
+                const indices: number[] = (hostComp.editableComponent as any).inViewportIndics;
+                if (!indices.includes(35) || EDITOR_TO_IS_FROM_SCROLL_TO.get(hostComp.editor) !== false) {
+                    return false;
+                }
+                const top = AngularEditor.toDOMNode(hostComp.editor, target).getBoundingClientRect().top;
+                return Math.abs(top - 52) <= 0.5;
+            },
+            iframeWin,
+            120
+        );
+        expect(converged).toBeTrue();
+        expect(iframeWin.scrollY).toBeGreaterThan(1000);
+
+        iframeWin.removeEventListener('scroll', onWinScroll);
+        fixture.destroy();
+    });
+
+    it('should cancel scrollToElement convergence immediately when user wheel or touch input happens', async () => {
+        const container = createScroller(360, 240);
+        const fixture = TestBed.createComponent(VirtualScrollEditableSpecHostComponent);
+        const hostComp = fixture.componentInstance;
+        hostComp.editor.getRoughHeight = () => 34;
+        hostComp.value = Array.from(
+            { length: 80 },
+            (_, i) =>
+                ({
+                    type: 'sized-block',
+                    customHeight: 120,
+                    children: [{ text: `Interrupt row ${i}` }]
+                }) as any
+        );
+        hostComp.virtualScrollConfig = {
+            enabled: true,
+            scrollTop: 0,
+            scrollContainer: container
+        };
+
+        container.appendChild(fixture.nativeElement);
+        const unlisten = wireContainerScroll(container, hostComp, fixture);
+        fixture.detectChanges();
+        await fixture.whenStable();
+        await waitFrames(window, 3);
+
+        let scrollToCalls = 0;
+        scrollToElement(hostComp.editor, hostComp.editor.children[40] as Element, top => {
+            scrollToCalls += 1;
+            container.scrollTop = Math.max(0, top - 52);
+        });
+        expect(scrollToCalls).toBe(1);
+
+        window.dispatchEvent(new WheelEvent('wheel', { deltaY: -40 }));
+        await waitFrames(window, 6);
+        fixture.detectChanges();
+        expect(scrollToCalls).toBe(1);
+        expect(EDITOR_TO_IS_FROM_SCROLL_TO.get(hostComp.editor)).toBeFalse();
+
+        scrollToElement(hostComp.editor, hostComp.editor.children[65] as Element, top => {
+            scrollToCalls += 1;
+            container.scrollTop = Math.max(0, top - 52);
+        });
+        expect(scrollToCalls).toBe(2);
+
+        window.dispatchEvent(new Event('touchstart', { bubbles: true }));
+        await waitFrames(window, 6);
+        fixture.detectChanges();
+        expect(scrollToCalls).toBe(2);
+        expect(EDITOR_TO_IS_FROM_SCROLL_TO.get(hostComp.editor)).toBeFalse();
 
         unlisten();
         fixture.destroy();
