@@ -7,6 +7,7 @@ import { configureBasicEditableTestingModule } from '../../testing';
 import { SlateVirtualScrollConfig } from '../../types/editable';
 import {
     buildHeightsAndAccumulatedHeights,
+    cacheHeightByElement,
     EDITOR_TO_IS_FROM_SCROLL_TO,
     scrollToElement,
     VIRTUAL_BOTTOM_HEIGHT_CLASS_NAME,
@@ -1400,6 +1401,193 @@ describe('SlateEditable Virtual Scroll (Single-Ledger Window & Visual Anchor Loc
         await waitFrames(window, 4);
         expect(container.scrollTop).toBeGreaterThan(4000);
         expect((hostComp.editableComponent as any).inViewportIndics.includes(148)).toBeTrue();
+
+        unlisten();
+        fixture.destroy();
+    });
+
+    it('should preserve reading anchor when business pre-writes cacheHeightByElement before ResizeObserver fires', async () => {
+        const container = createScroller(360, 240);
+        const fixture = TestBed.createComponent(VirtualScrollEditableSpecHostComponent);
+        const hostComp = fixture.componentInstance;
+        hostComp.editor.getRoughHeight = () => 40;
+
+        hostComp.value = Array.from(
+            { length: 60 },
+            (_, i) =>
+                ({
+                    type: 'sized-block',
+                    customHeight: 40,
+                    children: [{ text: `Pre-cached async block ${i}` }]
+                }) as any
+        );
+        hostComp.virtualScrollConfig = {
+            enabled: true,
+            scrollTop: 0,
+            scrollContainer: container
+        };
+
+        container.appendChild(fixture.nativeElement);
+        const unlisten = wireContainerScroll(container, hostComp, fixture);
+        fixture.detectChanges();
+        await fixture.whenStable();
+        container.scrollTop = 1000;
+        await waitFrames(window, 3);
+
+        const containerTop = container.getBoundingClientRect().top;
+        // At scrollTop = 1000 (40px per block), block 25 is at viewport top (0px) and block 22 is mounted above in overscan
+        const upperBlock = hostComp.editor.children[22] as Element;
+        const anchorBlock = hostComp.editor.children[25] as Element;
+        const upperDom = AngularEditor.toDOMNode(hostComp.editor, upperBlock);
+        const anchorDom = AngularEditor.toDOMNode(hostComp.editor, anchorBlock);
+        const beforeAnchorOffset = anchorDom.getBoundingClientRect().top - containerTop;
+
+        // Business component (e.g. image / relation-list) pre-writes cacheHeightByElement BEFORE ResizeObserver callback runs
+        cacheHeightByElement(hostComp.editor, upperBlock, 600);
+        upperDom.style.height = '600px';
+
+        await waitFrames(window, 4);
+
+        const afterAnchorOffset = anchorDom.getBoundingClientRect().top - containerTop;
+        expect(Math.abs(afterAnchorOffset - beforeAnchorOffset)).toBeLessThanOrEqual(0.5);
+        expect(Math.abs(container.scrollTop - 1560)).toBeLessThanOrEqual(0.5);
+
+        unlisten();
+        fixture.destroy();
+    });
+
+    it('should preserve projected reading anchor when user scrolling and upper mounted block expansion occur in the same frame', async () => {
+        const container = createScroller(360, 240);
+        const fixture = TestBed.createComponent(VirtualScrollEditableSpecHostComponent);
+        const hostComp = fixture.componentInstance;
+        hostComp.editor.getRoughHeight = () => 40;
+
+        hostComp.value = Array.from(
+            { length: 80 },
+            (_, i) =>
+                ({
+                    type: 'sized-block',
+                    customHeight: 40,
+                    children: [{ text: `Concurrent scroll+resize block ${i}` }]
+                }) as any
+        );
+        hostComp.virtualScrollConfig = {
+            enabled: true,
+            scrollTop: 0,
+            scrollContainer: container
+        };
+
+        container.appendChild(fixture.nativeElement);
+        const unlisten = wireContainerScroll(container, hostComp, fixture);
+        fixture.detectChanges();
+        await fixture.whenStable();
+        container.scrollTop = 1000;
+        await waitFrames(window, 3);
+
+        const containerTop = container.getBoundingClientRect().top;
+        // At scrollTop = 1000: block 25 is at 0px, block 27 is at +80px, block 28 is at +120px.
+        // Scrolling down +90px (1000 -> 1090) should place block 27 at -10px and block 28 at +30px.
+        // Simultaneously expand block 21 (in top overscan) from 40px -> 600px (+560px) AND pre-write cacheHeightByElement!
+        const upperExpandDown = hostComp.editor.children[21] as Element;
+        const targetAfterDownScroll = hostComp.editor.children[28] as Element;
+        const upperExpandDownDom = AngularEditor.toDOMNode(hostComp.editor, upperExpandDown);
+
+        cacheHeightByElement(hostComp.editor, upperExpandDown, 600);
+        upperExpandDownDom.style.height = '600px';
+        container.scrollTop = 1090;
+        container.dispatchEvent(new Event('scroll'));
+
+        await waitFrames(window, 4);
+
+        const afterDownOffset = AngularEditor.toDOMNode(hostComp.editor, targetAfterDownScroll).getBoundingClientRect().top - containerTop;
+        expect(Math.abs(afterDownOffset - 30)).toBeLessThanOrEqual(0.5);
+        expect(Math.abs(container.scrollTop - 1650)).toBeLessThanOrEqual(0.5);
+
+        // Now test scrolling UP -90px (1650 -> 1560) in the same frame that block 22 (above viewport) expands 40px -> 500px (+460px):
+        // Block 28 was at +30px; scrolling up -90px should move block 28 to +120px (and block 25 back to 0px).
+        const upperExpandUp = hostComp.editor.children[22] as Element;
+        const upperExpandUpDom = AngularEditor.toDOMNode(hostComp.editor, upperExpandUp);
+        cacheHeightByElement(hostComp.editor, upperExpandUp, 500);
+        upperExpandUpDom.style.height = '500px';
+        container.scrollTop = 1560;
+        container.dispatchEvent(new Event('scroll'));
+
+        await waitFrames(window, 4);
+
+        const afterUpOffset = AngularEditor.toDOMNode(hostComp.editor, targetAfterDownScroll).getBoundingClientRect().top - containerTop;
+        expect(Math.abs(afterUpOffset - 120)).toBeLessThanOrEqual(0.5);
+        expect(Math.abs(container.scrollTop - 2020)).toBeLessThanOrEqual(0.5);
+
+        unlisten();
+        fixture.destroy();
+    });
+
+    it('should completely fill visible viewport without blank spacer invasion under continuous 15x rough-height overestimation', async () => {
+        const container = createScroller(360, 240);
+        const fixture = TestBed.createComponent(VirtualScrollEditableSpecHostComponent);
+        const hostComp = fixture.componentInstance;
+        // Continuous 15x overestimation: rough height 450px vs actual rendered height 30px
+        hostComp.editor.getRoughHeight = () => 450;
+
+        hostComp.value = Array.from(
+            { length: 100 },
+            (_, i) =>
+                ({
+                    type: 'sized-block',
+                    customHeight: 30,
+                    children: [{ text: `Overestimated block ${i}` }]
+                }) as any
+        );
+        hostComp.virtualScrollConfig = {
+            enabled: true,
+            scrollTop: 0,
+            scrollContainer: container
+        };
+
+        container.appendChild(fixture.nativeElement);
+        const unlisten = wireContainerScroll(container, hostComp, fixture);
+        fixture.detectChanges();
+        await fixture.whenStable();
+        await waitFrames(window, 3);
+
+        const editableEl = AngularEditor.toDOMNode(hostComp.editor, hostComp.editor);
+        const topSpacer = editableEl.querySelector(`.${VIRTUAL_TOP_HEIGHT_CLASS_NAME}`) as HTMLElement;
+        const bottomSpacer = editableEl.querySelector(`.${VIRTUAL_BOTTOM_HEIGHT_CLASS_NAME}`) as HTMLElement;
+
+        const assertViewportFullyCoveredByBlocks = () => {
+            const containerRect = container.getBoundingClientRect();
+            const topSpacerBottom = topSpacer.getBoundingClientRect().bottom - containerRect.top;
+            const bottomSpacerTop = bottomSpacer.getBoundingClientRect().top - containerRect.top;
+            // Neither top nor bottom virtual spacer may invade [0, viewportHeight (240)]
+            expect(topSpacerBottom).toBeLessThanOrEqual(0.5);
+            expect(bottomSpacerTop).toBeGreaterThanOrEqual(240 - 0.5);
+
+            const indices: number[] = (hostComp.editableComponent as any).inViewportIndics;
+            expect(indices.length).toBeGreaterThanOrEqual(8); // At least 240px / 30px = 8 real blocks covering the viewport
+            const firstDom = AngularEditor.toDOMNode(hostComp.editor, hostComp.editor.children[indices[0]]);
+            const lastDom = AngularEditor.toDOMNode(hostComp.editor, hostComp.editor.children[indices[indices.length - 1]]);
+            expect(firstDom.getBoundingClientRect().top - containerRect.top).toBeLessThanOrEqual(0.5);
+            expect(lastDom.getBoundingClientRect().bottom - containerRect.top).toBeGreaterThanOrEqual(240 - 0.5);
+        };
+
+        // 1. Initial viewport at scrollTop = 0 is 100% covered despite 450px rough estimate
+        assertViewportFullyCoveredByBlocks();
+
+        // 2. Trigger scrollToElement to middle block (index 50) under 15x overestimation:
+        // Even after single-retry rough jump budget exhausts, the resulting visible viewport MUST have 0px blank spacer!
+        scrollToElement(hostComp.editor, hostComp.editor.children[50] as Element, top => {
+            container.scrollTop = top;
+        });
+        const settled = await waitUntil(() => !EDITOR_TO_IS_FROM_SCROLL_TO.get(hostComp.editor), window, 60);
+        expect(settled).toBeTrue();
+        await waitFrames(window, 3);
+        assertViewportFullyCoveredByBlocks();
+
+        // 3. Direct large scroll jump into unmeasured region also fills 100% of visible viewport in the same render cycle
+        container.scrollTop = 9000;
+        container.dispatchEvent(new Event('scroll'));
+        await waitFrames(window, 3);
+        assertViewportFullyCoveredByBlocks();
 
         unlisten();
         fixture.destroy();

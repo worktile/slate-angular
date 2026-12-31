@@ -233,16 +233,38 @@ describe('virtual-scroll-dom', () => {
             Object.defineProperty(contentClickEvent, 'target', { value: targetBlock });
             expect(host.isPointOnScrollbar(contentClickEvent)).toBeFalse();
 
-            // RTL scrollbar hit-testing: vertical scrollbar moves to left [left + 4px border, left + clientLeft (19px)]
+            // RTL scrollbar hit-testing: Chromium/Gecko move vertical scrollbar to left (`clientLeft > borderLeft`),
+            // whereas WebKit keeps element vertical scrollbar on the right (`clientLeft === borderLeft`).
             container.style.direction = 'rtl';
-            expect(container.clientLeft).toBeGreaterThan(4);
-            const onLeftRtlScrollbarEvent = new MouseEvent('mousedown', {
-                button: 0,
-                clientX: 20 + 7, // 7px from container left edge -> inside [24, 39] left scrollbar gutter
-                clientY: 120
-            });
-            Object.defineProperty(onLeftRtlScrollbarEvent, 'target', { value: container });
-            expect(host.isPointOnScrollbar(onLeftRtlScrollbarEvent)).toBeTrue();
+            if (container.clientLeft > 4) {
+                const onLeftRtlScrollbarEvent = new MouseEvent('mousedown', {
+                    button: 0,
+                    clientX: 20 + 7, // 7px from container left edge -> inside [24, 39] left scrollbar gutter
+                    clientY: 120
+                });
+                Object.defineProperty(onLeftRtlScrollbarEvent, 'target', { value: container });
+                expect(host.isPointOnScrollbar(onLeftRtlScrollbarEvent)).toBeTrue();
+            } else {
+                const onRightRtlScrollbarEvent = new MouseEvent('mousedown', {
+                    button: 0,
+                    clientX: rightGutterX,
+                    clientY: 120
+                });
+                Object.defineProperty(onRightRtlScrollbarEvent, 'target', { value: container });
+                expect(host.isPointOnScrollbar(onRightRtlScrollbarEvent)).toBeTrue();
+
+                // Also deterministically cover the left-gutter geometry branch in engines (e.g. WebKit) that keep RTL scrollbars on the right
+                const originalClientLeft = container.clientLeft;
+                Object.defineProperty(container, 'clientLeft', { value: 19, configurable: true });
+                const onSyntheticLeftScrollbarEvent = new MouseEvent('mousedown', {
+                    button: 0,
+                    clientX: 20 + 7,
+                    clientY: 120
+                });
+                Object.defineProperty(onSyntheticLeftScrollbarEvent, 'target', { value: container });
+                expect(host.isPointOnScrollbar(onSyntheticLeftScrollbarEvent)).toBeTrue();
+                Object.defineProperty(container, 'clientLeft', { value: originalClientLeft, configurable: true });
+            }
 
             // Left border click (outside left scrollbar gutter, 2px from container left edge) -> false
             const onLeftBorderEvent = new MouseEvent('mousedown', {
