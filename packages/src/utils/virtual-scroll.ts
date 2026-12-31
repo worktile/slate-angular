@@ -300,49 +300,12 @@ const resolveScrollToTargetNode = (element: Element): HTMLElement | null => {
     return target && target.isConnected ? target : null;
 };
 
-const resolveScrollConvergenceWindow = (editor: AngularEditor, host: VirtualScrollHost): Window | null => {
-    try {
-        const doc = host.anchorStyleElement?.ownerDocument ?? EDITOR_TO_ELEMENT.get(editor)?.ownerDocument;
-        if (doc?.defaultView) {
-            return doc.defaultView;
-        }
-    } catch {
-        // fall through to editor window
-    }
-    try {
-        const editorWin = AngularEditor.getWindow(editor);
-        if (editorWin) {
-            return editorWin;
-        }
-    } catch {
-        // fall through to global window
-    }
-    return typeof window !== 'undefined' ? window : null;
-};
-
-const scheduleScrollConvergenceFrame = (win: Window | null, state: ScrollToConvergenceState, callback: () => void) => {
+const scheduleScrollConvergenceFrame = (win: Window, state: ScrollToConvergenceState, callback: () => void) => {
     if (state.finished) {
         return;
     }
-    const run = () => {
-        if (state.finished) {
-            return;
-        }
-        state.cancelFrame = null;
-        callback();
-    };
-    if (win && typeof win.requestAnimationFrame === 'function') {
-        const frameId = win.requestAnimationFrame(run);
-        state.cancelFrame = () => win.cancelAnimationFrame(frameId);
-        return;
-    }
-    if (typeof requestAnimationFrame === 'function') {
-        const frameId = requestAnimationFrame(run);
-        state.cancelFrame = () => cancelAnimationFrame(frameId);
-        return;
-    }
-    const timeoutId = setTimeout(run, 16) as unknown as number;
-    state.cancelFrame = () => clearTimeout(timeoutId);
+    const frameId = win.requestAnimationFrame(callback);
+    state.cancelFrame = () => win.cancelAnimationFrame(frameId);
 };
 
 const getRoughTargetScrollTop = (editor: AngularEditor, element: Element) => {
@@ -367,7 +330,7 @@ export const scrollToElement = (editor: AngularEditor, element: Element, scrollT
     }
 
     const host = resolveVirtualScrollHost(editor);
-    const win = resolveScrollConvergenceWindow(editor, host);
+    const win = host.anchorStyleElement?.ownerDocument.defaultView ?? window;
 
     // Phase 1: rough jump using the current height ledger so the target block gets mounted.
     const beforeRoughScrollTop = host.getScrollTop();
@@ -402,17 +365,15 @@ export const scrollToElement = (editor: AngularEditor, element: Element, scrollT
     const cancelOnUserInput = () => {
         finishScrollToConvergence(editor, state);
     };
-    if (win) {
-        const captureOptions: AddEventListenerOptions = { capture: true, passive: true };
-        win.addEventListener('wheel', cancelOnUserInput, captureOptions);
-        win.addEventListener('touchstart', cancelOnUserInput, captureOptions);
-        win.addEventListener('touchmove', cancelOnUserInput, captureOptions);
-        state.unlisten = () => {
-            win.removeEventListener('wheel', cancelOnUserInput, { capture: true });
-            win.removeEventListener('touchstart', cancelOnUserInput, { capture: true });
-            win.removeEventListener('touchmove', cancelOnUserInput, { capture: true });
-        };
-    }
+    const captureOptions: AddEventListenerOptions = { capture: true, passive: true };
+    win.addEventListener('wheel', cancelOnUserInput, captureOptions);
+    win.addEventListener('touchstart', cancelOnUserInput, captureOptions);
+    win.addEventListener('touchmove', cancelOnUserInput, captureOptions);
+    state.unlisten = () => {
+        win.removeEventListener('wheel', cancelOnUserInput, captureOptions);
+        win.removeEventListener('touchstart', cancelOnUserInput, captureOptions);
+        win.removeEventListener('touchmove', cancelOnUserInput, captureOptions);
+    };
     EDITOR_TO_SCROLL_TO_CONVERGENCE.set(editor, state);
 
     const tick = () => {

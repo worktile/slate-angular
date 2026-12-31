@@ -227,6 +227,47 @@ describe('SlateEditable Virtual Scroll (Single-Ledger Window & Visual Anchor Loc
         fixture.destroy();
     });
 
+    it('should reuse accurate heights on scroll and refill the viewport when new blocks are shorter than estimated', async () => {
+        const container = createScroller();
+        const fixture = TestBed.createComponent(VirtualScrollEditableSpecHostComponent);
+        const host = fixture.componentInstance;
+        const { editor } = host;
+        editor.getRoughHeight = () => 64;
+        host.value = Array.from(
+            { length: 100 },
+            (_, i) => ({ type: 'sized-block', customHeight: i < 40 ? 64 : 32, children: [{ text: `Row ${i}` }] }) as any
+        );
+        host.virtualScrollConfig = { enabled: true, scrollTop: 0, scrollContainer: container };
+        container.appendChild(fixture.nativeElement);
+        const unlisten = wireContainerScroll(container, host, fixture);
+        fixture.detectChanges();
+        await fixture.whenStable();
+        await waitFrames();
+
+        // A small scroll keeps the same blocks and only needs to refresh the reading anchor.
+        const editable = host.editableComponent as any;
+        const measureRects = spyOn(editable, 'measureMountedBlockRects').and.callThrough();
+        container.scrollTop = 1;
+        await waitFrames();
+        expect(measureRects).toHaveBeenCalledTimes(1);
+
+        // Each full height calculation estimates the last (still unmounted) block once.
+        const estimates = spyOn(editor, 'getRoughHeight').and.callThrough();
+        container.scrollTop += 64;
+        await waitFrames();
+        expect(estimates.calls.allArgs().filter(([element]) => element === editor.children[99]).length).toBe(1);
+
+        // Jump into the shorter blocks. The first slice alone covers only 128px of the 240px viewport.
+        container.scrollTop = 50 * 64;
+        await waitFrames();
+        const indices: number[] = editable.inViewportIndics;
+        const last = AngularEditor.toDOMNode(editor, editor.children[indices[indices.length - 1]]);
+        expect(last.getBoundingClientRect().bottom).toBeGreaterThanOrEqual(container.getBoundingClientRect().bottom);
+
+        unlisten();
+        fixture.destroy();
+    });
+
     it('should lock the visible reading anchor with 0px jump when scrolling upward into unmeasured tall blocks (34px rough -> 420px real)', async () => {
         const container = createScroller(360, 240);
         const fixture = TestBed.createComponent(VirtualScrollEditableSpecHostComponent);
@@ -917,10 +958,13 @@ describe('SlateEditable Virtual Scroll (Single-Ledger Window & Visual Anchor Loc
             const anchorBeforeBelowGrowth =
                 AngularEditor.toDOMNode(hostComp.editor, anchorElement).getBoundingClientRect().top - containerTop;
             const belowDom = AngularEditor.toDOMNode(hostComp.editor, hostComp.editor.children[belowAnchorIndex] as Element);
+            const visibilityReads = spyOn(hostComp.editor, 'getAllVisibleStates').and.callThrough();
             belowDom.style.height = '520px';
             await waitFrames(window, 4);
             fixture.detectChanges();
 
+            // The observer delegates the single visibility pass to the viewport update.
+            expect(visibilityReads).toHaveBeenCalledTimes(1);
             const anchorAfterBelowGrowth =
                 AngularEditor.toDOMNode(hostComp.editor, anchorElement).getBoundingClientRect().top - containerTop;
             expect(Math.abs(anchorAfterBelowGrowth - anchorBeforeBelowGrowth)).toBeLessThanOrEqual(0.5);
