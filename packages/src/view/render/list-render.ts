@@ -6,7 +6,7 @@ import { AngularEditor } from '../../plugins/angular-editor';
 import { SlateErrorCode } from '../../types/error';
 import { EDITOR_TO_AFTER_VIEW_INIT_QUEUE } from '../../utils/weak-maps';
 import { isDecoratorRangeListEqual } from '../../utils/range-list';
-import { createEmbeddedViewOrComponentOrFlavour, getRootNodes, mount, mountOnItemChange, updateContext } from './utils';
+import { createEmbeddedViewOrComponentOrFlavour, destroyView, getRootNodes, mount, mountOnItemChange, updateContext } from './utils';
 import { NODE_TO_INDEX, NODE_TO_PARENT } from 'slate-dom';
 import { DefaultElementFlavour } from '../../components/element.flavour';
 import { DefaultTextFlavour, VoidTextFlavour } from '../../components/text/default-text.flavour';
@@ -140,11 +140,10 @@ export class ListRender {
                     if (previousViewType !== viewType) {
                         view = createEmbeddedViewOrComponentOrFlavour(viewType, context, this.viewContext, this.viewContainerRef);
                         blockCard = createBlockCard(record.item, view, this.viewContext);
-                        const firstRootNode = getRootNodes(previousView, previousBlockCard)[0];
+                        const previousRootNodes = getRootNodes(previousView, previousBlockCard);
                         const newRootNodes = getRootNodes(view, blockCard);
-                        firstRootNode.replaceWith(...newRootNodes);
-                        previousView.destroy();
-                        previousBlockCard?.destroy();
+                        previousRootNodes[0].replaceWith(...newRootNodes);
+                        destroyView(previousView, previousBlockCard);
                     } else {
                         view = previousView;
                         blockCard = previousBlockCard;
@@ -164,8 +163,7 @@ export class ListRender {
                 if (record.currentIndex === null) {
                     const view = this.views[record.previousIndex!];
                     const blockCard = this.blockCards[record.previousIndex!];
-                    view.destroy();
-                    blockCard?.destroy();
+                    destroyView(view, blockCard);
                 }
                 // moved
                 if (record.previousIndex !== null && record.currentIndex !== null) {
@@ -230,11 +228,12 @@ export class ListRender {
 
     public destroy() {
         this.children.forEach((element, index) => {
-            if (this.views[index]) {
-                this.views[index].destroy();
-            }
-            if (this.blockCards[index]) {
-                this.blockCards[index]!.destroy();
+            const view = this.views[index];
+            const blockCard = this.blockCards[index];
+            if (view) {
+                destroyView(view, blockCard);
+            } else if (blockCard) {
+                blockCard.destroy();
             }
         });
         this.children = [];

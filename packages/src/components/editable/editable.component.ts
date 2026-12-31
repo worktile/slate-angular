@@ -535,6 +535,13 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             acquireOverflowAnchorNone(this.elementRef.nativeElement);
             this.hasEditableOverflowAnchorLock = true;
             let editorResizeObserverContentWidth: number | null = null;
+            let editorWidthResizeAnimId = 0;
+            this.destroy$.subscribe(() => {
+                if (editorWidthResizeAnimId) {
+                    cancelAnimationFrame(editorWidthResizeAnimId);
+                    editorWidthResizeAnimId = 0;
+                }
+            });
             EDITOR_TO_ROOT_NODE_WIDTH.set(this.editor, this.virtualTopHeightElement.offsetWidth);
             const editorWin = getDefaultView(this.elementRef.nativeElement) ?? AngularEditor.getWindow(this.editor);
             const EditorResizeObserverCtor = (editorWin as (Window & typeof globalThis) | null)?.ResizeObserver ?? ResizeObserver;
@@ -569,7 +576,17 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                             EDITOR_TO_ROOT_NODE_WIDTH.get(this.editor)
                         );
                     }
-                    this.syncVirtualViewport('resize');
+                    if (this.tryUpdateVirtualViewportAnimId) {
+                        cancelAnimationFrame(this.tryUpdateVirtualViewportAnimId);
+                        this.tryUpdateVirtualViewportAnimId = 0;
+                    }
+                    if (editorWidthResizeAnimId) {
+                        cancelAnimationFrame(editorWidthResizeAnimId);
+                    }
+                    editorWidthResizeAnimId = requestAnimationFrame(() => {
+                        editorWidthResizeAnimId = 0;
+                        this.syncVirtualViewport('resize');
+                    });
                 }
             });
             this.editorResizeObserver.observe(this.elementRef.nativeElement);
@@ -966,7 +983,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         }
 
         this.updateBaselineAnchor(host, viewportHeight);
-        this.syncVirtualViewport('scroll');
+        this.tryUpdateVirtualViewport();
     }
 
     private shouldAutoScrollSelection(): boolean {

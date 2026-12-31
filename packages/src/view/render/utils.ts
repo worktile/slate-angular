@@ -115,6 +115,20 @@ export function getRootNodes(
     }
 }
 
+export function destroyView(
+    view: EmbeddedViewRef<any> | ComponentRef<any> | FlavourRef,
+    blockCard?: BlockCardRef | null
+) {
+    const rootNodes = getRootNodes(view, blockCard);
+    view.destroy();
+    blockCard?.destroy();
+    for (let i = 0; i < rootNodes.length; i++) {
+        if (rootNodes[i].isConnected) {
+            rootNodes[i].remove();
+        }
+    }
+}
+
 export function mountOnItemChange(
     index: number,
     item: Descendant,
