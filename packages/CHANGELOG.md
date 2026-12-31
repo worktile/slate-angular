@@ -1,5 +1,13 @@
 # Changelog
 
+## 22.0.6
+
+### Patch Changes
+
+- [#356](https://github.com/worktile/slate-angular/pull/356) [`e8a7dcf877ec4ef4309007863b59ff1ea08ed3e1`](https://github.com/worktile/slate-angular/commit/e8a7dcf877ec4ef4309007863b59ff1ea08ed3e1) Thanks [@pubuzhixing8](https://github.com/pubuzhixing8)! - Use the supplied DOM range to distinguish a collapsed block card cursor from an expanded selection when the live browser selection differs.
+
+- [#355](https://github.com/worktile/slate-angular/pull/355) [`adfeb18061c6979eabc4ce486e2676ea933af63f`](https://github.com/worktile/slate-angular/commit/adfeb18061c6979eabc4ce486e2676ea933af63f) Thanks [@pubuzhixing8](https://github.com/pubuzhixing8)! - Recognize only offsets `-1` and `-2` as block card side cursors so other negative offsets cannot move the caret to the right edge.
+
 ## 22.0.5
 
 ### Patch Changes
