@@ -81,7 +81,6 @@ import {
     EDITOR_TO_ROOT_NODE_WIDTH,
     EDITOR_TO_VIEWPORT_HEIGHT,
     EDITOR_TO_VIRTUAL_SCROLL_CONFIG,
-    getCachedHeightByElement,
     getViewportHeight,
     isDebugUpdate,
     projectAnchorOffsetForScroll,
@@ -236,6 +235,9 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         if (this.virtualScrollInitialized && containerChanged) {
             this.scrollEchoGuard.clear();
             this.baselineAnchor = null;
+            this.baselineBlockRects = [];
+            this.baselineCenterOutletHeight = 0;
+            this.lastMeasuredBlockHeights.clear();
             this.syncScrollContainerResizeObserver();
         }
         if (this.isEnabledVirtualScroll()) {
@@ -261,6 +263,9 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         } else {
             this.scrollEchoGuard.clear();
             this.baselineAnchor = null;
+            this.baselineBlockRects = [];
+            this.baselineCenterOutletHeight = 0;
+            this.lastMeasuredBlockHeights.clear();
             if (enabledChanged && this.initialized) {
                 this.inViewportChildren = [];
                 this.inViewportIndics = [];
@@ -336,6 +341,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     private inViewportChildren: Element[] = [];
     private inViewportIndics: number[] = [];
     private keyHeightMap = new Map<string, number>();
+    private lastMeasuredBlockHeights = new Map<string, number>();
     private tryUpdateVirtualViewportAnimId = 0;
     private editorResizeObserver?: ResizeObserver;
     private editorScrollContainerResizeObserver?: ResizeObserver;
@@ -350,7 +356,9 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     private isDraggingSelection = false;
     private useSyntheticConfigScrollTop = false;
     private baselineAnchor: VisualAnchorSnapshot | null = null;
+    private baselineBlockRects: RenderedBlockRect[] = [];
     private baselineScrollTop = 0;
+    private baselineCenterOutletHeight = 0;
 
     virtualScrollInitialized = false;
 
@@ -812,7 +820,20 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         return null;
     }
 
-    private measureMountedBlockHeights(expectedHeights?: readonly number[], previousMountedKeys?: ReadonlySet<string>): boolean {
+    private measureAndCacheBlockHeight(element: Element, keyId?: string): number | undefined {
+        const measuredHeight = calcHeightByElement(this.editor, element);
+        if (typeof measuredHeight === 'number') {
+            const key = keyId ?? AngularEditor.findKey(this.editor, element).id;
+            this.lastMeasuredBlockHeights.set(key, measuredHeight);
+        }
+        return measuredHeight;
+    }
+
+    private measureMountedBlockHeights(
+        expectedHeights?: readonly number[],
+        previousMountedKeys?: ReadonlySet<string>,
+        forceRemeasureAll = false
+    ): boolean {
         let hasChanged = false;
         for (let i = 0; i < this.inViewportChildren.length; i++) {
             const element = this.inViewportChildren[i];
@@ -820,10 +841,15 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 continue;
             }
             const key = AngularEditor.findKey(this.editor, element).id;
-            if (previousMountedKeys?.has(key) && this.keyHeightMap.has(key)) {
+            if (
+                !forceRemeasureAll &&
+                previousMountedKeys?.has(key) &&
+                this.lastMeasuredBlockHeights.has(key) &&
+                this.keyHeightMap.has(key)
+            ) {
                 continue;
             }
-            const measuredHeight = calcHeightByElement(this.editor, element);
+            const measuredHeight = this.measureAndCacheBlockHeight(element, key);
             if (expectedHeights && typeof measuredHeight === 'number' && measuredHeight !== expectedHeights[this.inViewportIndics[i]]) {
                 hasChanged = true;
             }
@@ -834,11 +860,34 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     private updateBaselineAnchor(host: VirtualScrollHost, viewportHeight: number) {
         if (this.useSyntheticConfigScrollTop || this.inViewportChildren.length === 0) {
             this.baselineAnchor = null;
+            this.baselineBlockRects = [];
+            this.baselineCenterOutletHeight = 0;
             return;
         }
         const rects = this.measureMountedBlockRects(host);
+        this.baselineBlockRects = rects;
         this.baselineAnchor = selectVisualAnchor(rects, viewportHeight);
         this.baselineScrollTop = host.getScrollTop();
+        this.baselineCenterOutletHeight = this.virtualCenterOutlet?.getBoundingClientRect().height ?? 0;
+    }
+
+    private resolveProjectedBaselineAnchor(liveScrollTop: number, viewportHeight: number): VisualAnchorSnapshot | null {
+        if (!Number.isFinite(liveScrollTop) || !Number.isFinite(this.baselineScrollTop)) {
+            return this.baselineAnchor;
+        }
+        if (this.baselineBlockRects.length > 0) {
+            const userScrollDelta = liveScrollTop - this.baselineScrollTop;
+            if (userScrollDelta === 0) {
+                return this.baselineAnchor;
+            }
+            const projectedRects: RenderedBlockRect[] = this.baselineBlockRects.map(rect => ({
+                ...rect,
+                offsetTopFromViewport: rect.offsetTopFromViewport - userScrollDelta,
+                offsetBottomFromViewport: rect.offsetBottomFromViewport - userScrollDelta
+            }));
+            return selectVisualAnchor(projectedRects, viewportHeight);
+        }
+        return projectAnchorOffsetForScroll(this.baselineAnchor, this.baselineScrollTop, liveScrollTop);
     }
 
     private clearMountedBlockResizeObservation() {
@@ -901,8 +950,9 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             if (!element) {
                 continue;
             }
-            const previousHeight = getCachedHeightByElement(this.editor, element);
-            const measuredHeight = calcHeightByElement(this.editor, element);
+            const key = AngularEditor.findKey(this.editor, element).id;
+            const previousHeight = this.lastMeasuredBlockHeights.get(key) ?? null;
+            const measuredHeight = this.measureAndCacheBlockHeight(element, key);
             if (typeof measuredHeight !== 'number') {
                 continue;
             }
@@ -915,11 +965,12 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         }
 
         const host = resolveVirtualScrollHost(this.editor, this.virtualScrollConfig);
+        const viewportHeight = getViewportHeight(this.editor);
         const isFromScrollTo = !!EDITOR_TO_IS_FROM_SCROLL_TO.get(this.editor);
         const liveScrollTop = host.getScrollTop();
         const projectedAnchor =
             !this.useSyntheticConfigScrollTop && !isFromScrollTo && !this.isDraggingScrollbar
-                ? projectAnchorOffsetForScroll(this.baselineAnchor, this.baselineScrollTop, liveScrollTop)
+                ? this.resolveProjectedBaselineAnchor(liveScrollTop, viewportHeight)
                 : null;
 
         if (projectedAnchor) {
@@ -939,6 +990,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             }
         }
 
+        this.updateBaselineAnchor(host, viewportHeight);
         this.syncVirtualViewport('scroll');
     }
 
@@ -1021,7 +1073,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         if (!this.isEnabledVirtualScroll() || !this.virtualScrollInitialized) {
             return;
         }
-        if (mode !== 'scroll' && this.tryUpdateVirtualViewportAnimId) {
+        if (this.tryUpdateVirtualViewportAnimId) {
             cancelAnimationFrame(this.tryUpdateVirtualViewportAnimId);
             this.tryUpdateVirtualViewportAnimId = 0;
         }
@@ -1031,6 +1083,9 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             this.inViewportChildren = [];
             this.inViewportIndics = [];
             this.baselineAnchor = null;
+            this.baselineBlockRects = [];
+            this.baselineCenterOutletHeight = 0;
+            this.lastMeasuredBlockHeights.clear();
             this.clearMountedBlockResizeObservation();
             this.setVirtualSpaceHeight(0, 0);
             if (this.listRender.initialized) {
@@ -1044,20 +1099,52 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         const overscanPx = this.virtualScrollConfig?.overscanPx;
         const isFloating = (index: number) => this.editor.isFloating(children[index]);
         const isFromScrollTo = !!EDITOR_TO_IS_FROM_SCROLL_TO.get(this.editor);
+        const initialLiveScrollTop = host.getScrollTop();
+
+        if (mode === 'scroll' && this.listRender.initialized && !this.useSyntheticConfigScrollTop) {
+            const projectedBaseline =
+                !isFromScrollTo && !this.isDraggingScrollbar
+                    ? this.resolveProjectedBaselineAnchor(initialLiveScrollTop, viewportHeight)
+                    : null;
+            const anchorRect = projectedBaseline ? this.measureBlockRectByKey(host, projectedBaseline.key) : null;
+            const currentOutletHeight = this.virtualCenterOutlet?.getBoundingClientRect().height ?? 0;
+            const outletHeightChanged = Math.abs(currentOutletHeight - this.baselineCenterOutletHeight) > 0.5;
+            const anchorDrifted =
+                !!projectedBaseline &&
+                !!anchorRect &&
+                Math.abs(anchorRect.offsetTopFromViewport - projectedBaseline.offsetTopFromViewport) > 0.5;
+
+            if (outletHeightChanged || anchorDrifted) {
+                this.measureMountedBlockHeights(undefined, undefined, true);
+                if (projectedBaseline && anchorRect) {
+                    const delta = computeAnchorScrollAdjustment({
+                        anchor: projectedBaseline,
+                        nextOffsetTopFromViewport: anchorRect.offsetTopFromViewport,
+                        currentScrollTop: initialLiveScrollTop,
+                        isFromScrollTo,
+                        isDraggingScrollbar: this.isDraggingScrollbar
+                    });
+                    if (delta !== 0) {
+                        host.setScrollTop(initialLiveScrollTop + delta);
+                    }
+                }
+            }
+        }
 
         let indicesChangedAcrossPasses = false;
+        const maxPasses = Math.max(2, Math.min(children.length, 64));
 
-        for (let pass = 0; pass < 2; pass++) {
-            const effectiveMode = mode === 'resize' && pass > 0 ? 'scroll' : mode;
-            const prePassLiveScrollTop = host.getScrollTop();
+        for (let pass = 0; pass < maxPasses; pass++) {
+            const effectiveMode = pass > 0 ? 'scroll' : mode;
             const currentScrollTop = this.resolveEffectiveScrollTop(host);
             let candidateAnchor: VisualAnchorSnapshot | null = null;
 
             if (effectiveMode === 'resize') {
                 if (!isFromScrollTo && !this.isDraggingScrollbar) {
-                    candidateAnchor = projectAnchorOffsetForScroll(this.baselineAnchor, this.baselineScrollTop, currentScrollTop);
+                    candidateAnchor = this.resolveProjectedBaselineAnchor(currentScrollTop, viewportHeight);
                 }
                 this.keyHeightMap.clear();
+                this.lastMeasuredBlockHeights.clear();
                 this.measureMountedBlockHeights();
             }
 
@@ -1190,13 +1277,12 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 break;
             }
             const postScrollTop = host.getScrollTop();
-            if (Math.abs(postScrollTop - prePassLiveScrollTop) > 0.5) {
-                this.scrollEchoGuard.recordProgrammaticScroll(postScrollTop);
-            }
 
-            if (pass === 0 && windowResult.indices.length > 0) {
+            if (windowResult.indices.length > 0) {
                 const postBusinessTop = calcBusinessTop(this.editor);
-                if (!heightsChanged && postScrollTop === sliceScrollTop && postBusinessTop === businessTop) {
+                const scrollTopChanged = Math.abs(postScrollTop - sliceScrollTop) > 0.5;
+                const businessTopChanged = Math.abs(postBusinessTop - businessTop) > 0.5;
+                if (!heightsChanged && !scrollTopChanged && !businessTopChanged) {
                     break;
                 }
                 const reconciledSnapshot = heightsChanged ? buildHeightsAndAccumulatedHeights(this.editor, visibleStates) : heightsSnapshot;
@@ -1221,6 +1307,13 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 }
             }
             break;
+        }
+
+        if (!this.useSyntheticConfigScrollTop) {
+            const finalLiveScrollTop = host.getScrollTop();
+            if (Math.abs(finalLiveScrollTop - initialLiveScrollTop) > 0.5) {
+                this.scrollEchoGuard.recordProgrammaticScroll(finalLiveScrollTop);
+            }
         }
 
         this.updateBaselineAnchor(host, viewportHeight);
@@ -2648,6 +2741,9 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         cancelScrollToElementConvergence(this.editor);
         this.scrollEchoGuard.clear();
         this.baselineAnchor = null;
+        this.baselineBlockRects = [];
+        this.baselineCenterOutletHeight = 0;
+        this.lastMeasuredBlockHeights.clear();
         this.editorResizeObserver?.disconnect();
         this.editorScrollContainerResizeObserver?.disconnect();
         this.mountedBlockResizeObserver?.disconnect();
