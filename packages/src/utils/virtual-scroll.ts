@@ -10,6 +10,7 @@ import { getBlockCardByNativeElement } from '../components/block-card/block-card
 import { roundTo } from './number';
 import { SlateVirtualScrollConfig } from '../types/editable';
 import { createVirtualScrollHost, parseCssPixels, resolveBlockMeasureTarget, VirtualScrollHost } from './virtual-scroll-dom';
+import { buildVirtualHeights } from './virtual-scroll-math';
 
 export * from './virtual-scroll-math';
 export * from './virtual-scroll-dom';
@@ -177,26 +178,44 @@ export const getCachedHeightByElement = (editor: AngularEditor, element: Element
     return null;
 };
 
-export const buildHeightsAndAccumulatedHeights = (editor: AngularEditor, visibleStates: boolean[]) => {
+export const buildHeightsAndAccumulatedHeights = (editor: AngularEditor, visibleStates: boolean[], targetKey?: string) => {
     const children = (editor.children || []) as Element[];
-    const heights = new Array(children.length);
-    const accumulatedHeights = new Array(children.length + 1);
-    accumulatedHeights[0] = 0;
-    for (let i = 0; i < children.length; i++) {
-        const isVisible = visibleStates[i];
-        const isFloating = editor.isFloating(children[i]);
-        let height = isVisible && !isFloating ? getCachedHeightByElement(editor, children[i]) : 0;
-        if (height === null) {
+    const heightsMap = ELEMENT_KEY_TO_HEIGHTS.get(editor);
+    let targetIndex = -1;
+    let currentIndexKey = '';
+    const snapshot = buildVirtualHeights({
+        count: children.length,
+        visibleStates,
+        isFloating: index => {
+            currentIndexKey = AngularEditor.findKey(editor, children[index]).id;
+            if (targetKey && targetIndex === -1 && visibleStates[index] !== false && currentIndexKey === targetKey) {
+                targetIndex = index;
+            }
+            return editor.isFloating(children[index]);
+        },
+        getCachedHeight: () => {
+            const height = heightsMap?.get(currentIndexKey);
+            if (typeof height === 'number') {
+                return height;
+            }
+            if (heightsMap?.has(currentIndexKey)) {
+                console.error('getBlockHeight: invalid height value', currentIndexKey, height);
+            }
+            return null;
+        },
+        getRoughHeight: index => {
             try {
-                height = editor.getRoughHeight(children[i]);
+                return editor.getRoughHeight(children[index]);
             } catch (error) {
                 console.error('buildHeightsAndAccumulatedHeights: getRoughHeight error', error);
+                return 0;
             }
         }
-        heights[i] = height;
-        accumulatedHeights[i + 1] = accumulatedHeights[i] + height;
-    }
-    return { heights, accumulatedHeights };
+    });
+    return {
+        ...snapshot,
+        targetIndex
+    };
 };
 
 export const calculateAccumulatedTopHeight = (editor: AngularEditor, startIndex: number, visibleStates: boolean[]) => {
@@ -254,8 +273,18 @@ export const scrollToElement = (editor: AngularEditor, element: Element, scrollT
     }
     scrollTo(Math.max(0, (accumulatedHeights[anchorIndex] ?? 0) + businessTop));
     EDITOR_TO_IS_FROM_SCROLL_TO.set(editor, true);
-    setTimeout(() => {
-        console.log('scrollToElement: end scroll');
-        EDITOR_TO_IS_FROM_SCROLL_TO.set(editor, false);
-    }, 0);
+    const clearScrollToFlag = () => {
+        setTimeout(() => {
+            EDITOR_TO_IS_FROM_SCROLL_TO.set(editor, false);
+        }, 0);
+    };
+    const host = resolveVirtualScrollHost(editor);
+    const win = host.anchorStyleElement?.ownerDocument?.defaultView ?? (typeof window !== 'undefined' ? window : null);
+    if (win && typeof win.requestAnimationFrame === 'function') {
+        win.requestAnimationFrame(clearScrollToFlag);
+    } else if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(clearScrollToFlag);
+    } else {
+        clearScrollToFlag();
+    }
 };

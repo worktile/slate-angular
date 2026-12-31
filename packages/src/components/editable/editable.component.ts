@@ -21,7 +21,7 @@ import {
 import { NG_VALUE_ACCESSOR } from '@angular/forms';
 import { direction } from 'direction';
 import { isKeyHotkey } from 'is-hotkey';
-import { debounceTime, filter, Subject, tap } from 'rxjs';
+import { Subject } from 'rxjs';
 import scrollIntoView from 'scroll-into-view-if-needed';
 import { Descendant, Editor, Element, Node, NodeEntry, Path, Point, Range, Selection, Text as SlateText, Transforms } from 'slate';
 import {
@@ -46,7 +46,7 @@ import { HistoryEditor } from 'slate-history';
 import { BeforeInputEvent, extractBeforeInputEvent } from '../../custom-event/BeforeInputEventPlugin';
 import { BEFORE_INPUT_EVENTS } from '../../custom-event/before-input-polyfill';
 import { AngularEditor } from '../../plugins/angular-editor';
-import { SlateVirtualScrollConfig, VirtualViewResult } from '../../types';
+import { SlateVirtualScrollConfig } from '../../types';
 import { SlateErrorCode } from '../../types/error';
 import { SlatePlaceholder } from '../../types/feature';
 import { ViewType } from '../../types/view';
@@ -56,13 +56,13 @@ import {
     EDITOR_TO_CLAMPED_SELECTION,
     EDITOR_TO_VIRTUAL_SCROLL_SELECTION,
     ELEMENT_KEY_TO_HEIGHTS,
+    ELEMENT_TO_COMPONENT,
     getSelection,
     isDebug,
     isDebugScrollTop,
     isDecoratorRangeListEqual,
     isTextEditableElement,
     isTrailingExternalBoundaryRange,
-    measureHeightByIndics,
     roundTo
 } from '../../utils';
 import { HAS_BEFORE_INPUT_SUPPORT, IS_ANDROID, IS_CHROME, IS_FIREFOX, IS_SAFARI } from '../../utils/environment';
@@ -70,7 +70,10 @@ import Hotkeys from '../../utils/hotkeys';
 import { restoreDom } from '../../utils/restore-dom';
 import {
     calcBusinessTop,
-    calculateAccumulatedTopHeight,
+    calcHeightByElement,
+    calculateViewportWindow,
+    computeAnchorScrollAdjustment,
+    createScrollEchoGuard,
     debugLog,
     EDITOR_TO_BUSINESS_TOP,
     EDITOR_TO_IS_FROM_SCROLL_TO,
@@ -80,22 +83,71 @@ import {
     getCachedHeightByElement,
     getViewportHeight,
     isDebugUpdate,
+    projectAnchorOffsetForScroll,
+    RenderedBlockRect,
+    resolveSelectionPinRange,
     resolveVirtualScrollHost,
+    scrollToElement,
+    selectVisualAnchor,
     VIRTUAL_BOTTOM_HEIGHT_CLASS_NAME,
     VIRTUAL_CENTER_OUTLET_CLASS_NAME,
-    VIRTUAL_TOP_HEIGHT_CLASS_NAME
+    VIRTUAL_TOP_HEIGHT_CLASS_NAME,
+    VirtualScrollHost,
+    VisualAnchorSnapshot
 } from '../../utils/virtual-scroll';
 import { SlateChildrenContext, SlateViewContext } from '../../view/context';
 import { syncDOM } from '../string/string-render';
-import { ListRender, updatePreRenderingElementWidth } from '../../view/render/list-render';
+import { ListRender } from '../../view/render/list-render';
 
 // not correctly clipboardData on beforeinput
 const forceOnDOMPaste = IS_SAFARI;
 
-class RemeasureConfig {
-    indics!: number[];
-    tryUpdateViewport!: boolean;
-}
+const OVERFLOW_ANCHOR_REFS = new WeakMap<HTMLElement, { count: number; previousValue: string }>();
+
+const acquireOverflowAnchorNone = (element: HTMLElement | null | undefined) => {
+    if (!element) {
+        return;
+    }
+    const existing = OVERFLOW_ANCHOR_REFS.get(element);
+    if (existing) {
+        existing.count += 1;
+        return;
+    }
+    const previousValue = element.style.getPropertyValue('overflow-anchor');
+    OVERFLOW_ANCHOR_REFS.set(element, { count: 1, previousValue });
+    element.style.setProperty('overflow-anchor', 'none');
+};
+
+const releaseOverflowAnchorNone = (element: HTMLElement | null | undefined) => {
+    if (!element) {
+        return;
+    }
+    const existing = OVERFLOW_ANCHOR_REFS.get(element);
+    if (!existing) {
+        return;
+    }
+    existing.count -= 1;
+    if (existing.count <= 0) {
+        OVERFLOW_ANCHOR_REFS.delete(element);
+        if (existing.previousValue) {
+            element.style.setProperty('overflow-anchor', existing.previousValue);
+        } else {
+            element.style.removeProperty('overflow-anchor');
+        }
+    }
+};
+
+const areIndexArraysEqual = (a: readonly number[], b: readonly number[]): boolean => {
+    if (a.length !== b.length) {
+        return false;
+    }
+    for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) {
+            return false;
+        }
+    }
+    return true;
+};
 
 @Component({
     selector: 'slate-editable',
@@ -164,16 +216,53 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     @Input()
     set virtualScroll(config: SlateVirtualScrollConfig) {
         const previousContainer = this.virtualScrollConfig?.scrollContainer ?? null;
+        const previousEnabled = !!this.virtualScrollConfig?.enabled;
+        const previousOverscan = this.virtualScrollConfig?.overscanPx;
         this.virtualScrollConfig = config;
         EDITOR_TO_VIRTUAL_SCROLL_CONFIG.set(this.editor, config);
         if (isDebugScrollTop) {
             debugLog('log', 'virtualScrollConfig scrollTop:', config.scrollTop);
         }
-        if (this.virtualScrollInitialized && previousContainer !== (config?.scrollContainer ?? null)) {
+        const containerChanged = previousContainer !== (config?.scrollContainer ?? null);
+        const enabledChanged = previousEnabled !== !!config?.enabled;
+        const overscanChanged = previousOverscan !== config?.overscanPx;
+        if (this.virtualScrollInitialized && containerChanged) {
+            this.scrollEchoGuard.clear();
+            this.baselineAnchor = null;
             this.syncScrollContainerResizeObserver();
         }
         if (this.isEnabledVirtualScroll()) {
+            if (!this.virtualScrollInitialized && this.initialized) {
+                this.initializeVirtualScroll();
+                if (this.editor.children.length > 0) {
+                    this.syncVirtualViewport(this.listRender?.initialized ? 'mutation' : 'init');
+                    return;
+                }
+            }
+            const liveTop = resolveVirtualScrollHost(this.editor, config).getScrollTop();
+            this.useSyntheticConfigScrollTop = (config?.scrollTop ?? 0) > 0 && liveTop === 0;
+            if (
+                this.virtualScrollInitialized &&
+                !containerChanged &&
+                !enabledChanged &&
+                !overscanChanged &&
+                this.scrollEchoGuard.consumeIfEcho(config.scrollTop)
+            ) {
+                return;
+            }
             this.tryUpdateVirtualViewport();
+        } else {
+            this.scrollEchoGuard.clear();
+            this.baselineAnchor = null;
+            if (enabledChanged && this.initialized) {
+                this.inViewportChildren = [];
+                this.inViewportIndics = [];
+                this.setVirtualSpaceHeight(0, 0);
+                if (this.listRender?.initialized && this.editor.children.length > 0) {
+                    const { visibleChildren, visibleIndics } = this.getVisibleChildren();
+                    this.listRender.update(visibleChildren, this.editor, this.context, visibleIndics);
+                }
+            }
         }
     }
 
@@ -217,6 +306,9 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
     getOutletElement = () => {
         if (this.virtualScrollInitialized) {
+            if (!this.virtualCenterOutlet.parentElement && this.virtualBottomHeightElement?.parentElement) {
+                this.virtualBottomHeightElement.parentElement.insertBefore(this.virtualCenterOutlet, this.virtualBottomHeightElement);
+            }
             return this.virtualCenterOutlet;
         } else {
             return null;
@@ -234,13 +326,19 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     private inViewportChildren: Element[] = [];
     private inViewportIndics: number[] = [];
     private keyHeightMap = new Map<string, number>();
-    private tryUpdateVirtualViewportAnimId!: number;
+    private tryUpdateVirtualViewportAnimId = 0;
     private editorResizeObserver?: ResizeObserver;
     private editorScrollContainerResizeObserver?: ResizeObserver;
     private observedScrollContainer: HTMLElement | null = null;
-    private windowResizeUnlisten?: () => void;
-
-    indicsOfNeedRemeasured$ = new Subject<RemeasureConfig>();
+    private observedAnchorStyleElement: HTMLElement | null = null;
+    private hasEditableOverflowAnchorLock = false;
+    private windowInteractionUnlisteners: (() => void)[] = [];
+    private readonly scrollEchoGuard = createScrollEchoGuard();
+    private isDraggingScrollbar = false;
+    private isDraggingSelection = false;
+    private useSyntheticConfigScrollTop = false;
+    private baselineAnchor: VisualAnchorSnapshot | null = null;
+    private baselineScrollTop = 0;
 
     virtualScrollInitialized = false;
 
@@ -348,40 +446,16 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             this.editor.children = value;
             this.initializeContext();
             if (this.isEnabledVirtualScroll()) {
-                const previousInViewportChildren = [...this.inViewportChildren];
-                const visibleStates = this.editor.getAllVisibleStates();
-                const virtualView = this.calculateVirtualViewport(visibleStates);
-                this.applyVirtualView(virtualView);
-                const childrenForRender = virtualView.inViewportChildren;
-                if (isDebug) {
-                    debugLog('log', 'writeValue calculate: ', virtualView.inViewportIndics, 'initialized: ', this.listRender.initialized);
+                if (!this.virtualScrollInitialized) {
+                    this.initializeVirtualScroll();
                 }
-                if (!this.listRender.initialized) {
-                    this.listRender.initialize(childrenForRender, this.editor, this.context, 0, virtualView.inViewportIndics);
-                } else {
-                    const { preRenderingCount, childrenWithPreRendering, childrenWithPreRenderingIndics } =
-                        this.appendPreRenderingToViewport(visibleStates);
-                    if (isDebugUpdate) {
-                        debugLog('log', 'writeValue update list render');
-                    }
-                    this.listRender.update(
-                        childrenWithPreRendering,
-                        this.editor,
-                        this.context,
-                        preRenderingCount,
-                        childrenWithPreRenderingIndics
-                    );
-                }
-                const remeasureIndics = this.getChangedIndics(previousInViewportChildren);
-                if (remeasureIndics.length) {
-                    this.indicsOfNeedRemeasured$.next({ indics: remeasureIndics, tryUpdateViewport: true });
-                }
+                this.syncVirtualViewport(!this.listRender.initialized ? 'init' : 'mutation');
             } else {
                 const { visibleChildren, visibleIndics } = this.getVisibleChildren();
                 if (!this.listRender.initialized) {
-                    this.listRender.initialize(visibleChildren, this.editor, this.context, 0, visibleIndics);
+                    this.listRender.initialize(visibleChildren, this.editor, this.context, visibleIndics);
                 } else {
-                    this.listRender.update(visibleChildren, this.editor, this.context, 0, visibleIndics);
+                    this.listRender.update(visibleChildren, this.editor, this.context, visibleIndics);
                 }
             }
             this.cdr.markForCheck();
@@ -435,73 +509,68 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             this.virtualTopHeightElement = document.createElement('div');
             this.virtualTopHeightElement.classList.add(VIRTUAL_TOP_HEIGHT_CLASS_NAME);
             this.virtualTopHeightElement.contentEditable = 'false';
+            this.virtualTopHeightElement.style.overflow = 'hidden';
             this.virtualBottomHeightElement = document.createElement('div');
             this.virtualBottomHeightElement.classList.add(VIRTUAL_BOTTOM_HEIGHT_CLASS_NAME);
             this.virtualBottomHeightElement.contentEditable = 'false';
+            this.virtualBottomHeightElement.style.overflow = 'hidden';
             this.virtualCenterOutlet = document.createElement('div');
             this.virtualCenterOutlet.classList.add(VIRTUAL_CENTER_OUTLET_CLASS_NAME);
-            this.elementRef.nativeElement.appendChild(this.virtualTopHeightElement);
-            this.elementRef.nativeElement.appendChild(this.virtualCenterOutlet);
+            this.elementRef.nativeElement.prepend(this.virtualTopHeightElement);
+            if (!this.listRender?.initialized) {
+                this.elementRef.nativeElement.appendChild(this.virtualCenterOutlet);
+            }
             this.elementRef.nativeElement.appendChild(this.virtualBottomHeightElement);
-            let editorResizeObserverRectWidth = this.elementRef.nativeElement.getBoundingClientRect().width;
+            acquireOverflowAnchorNone(this.elementRef.nativeElement);
+            this.hasEditableOverflowAnchorLock = true;
+            let editorResizeObserverContentWidth: number | null = null;
             EDITOR_TO_ROOT_NODE_WIDTH.set(this.editor, this.virtualTopHeightElement.offsetWidth);
-            this.editorResizeObserver = new ResizeObserver(entries => {
-                if (entries.length > 0 && entries[0].contentRect.width !== editorResizeObserverRectWidth) {
-                    editorResizeObserverRectWidth = entries[0].contentRect.width;
-                    this.keyHeightMap.clear();
+            const editorWin = getDefaultView(this.elementRef.nativeElement) ?? AngularEditor.getWindow(this.editor);
+            const EditorResizeObserverCtor = (editorWin as (Window & typeof globalThis) | null)?.ResizeObserver ?? ResizeObserver;
+            this.editorResizeObserver = new EditorResizeObserverCtor(entries => {
+                if (entries.length === 0) {
+                    return;
+                }
+                const nextContentWidth = entries[0].contentRect.width;
+                if (editorResizeObserverContentWidth === null) {
+                    editorResizeObserverContentWidth = nextContentWidth;
+                    return;
+                }
+                if (Math.abs(nextContentWidth - editorResizeObserverContentWidth) > 0.5) {
+                    editorResizeObserverContentWidth = nextContentWidth;
                     let target = this.virtualTopHeightElement;
                     if (this.inViewportChildren[0]) {
-                        const firstElement = this.inViewportChildren[0];
-                        const firstDomElement = AngularEditor.toDOMNode(this.editor, firstElement);
-                        target = firstDomElement;
+                        const firstDomElement = this.resolveElementDomNode(
+                            this.inViewportChildren[0],
+                            AngularEditor.findKey(this.editor, this.inViewportChildren[0]).id
+                        );
+                        if (firstDomElement) {
+                            target = firstDomElement;
+                        }
                     }
                     EDITOR_TO_ROOT_NODE_WIDTH.set(this.editor, target.offsetWidth);
-                    updatePreRenderingElementWidth(this.editor);
                     if (isDebug) {
                         debugLog(
                             'log',
-                            'editorResizeObserverRectWidth: ',
-                            editorResizeObserverRectWidth,
+                            'editorResizeObserverContentWidth: ',
+                            editorResizeObserverContentWidth,
                             'EDITOR_TO_ROOT_NODE_WIDTH: ',
                             EDITOR_TO_ROOT_NODE_WIDTH.get(this.editor)
                         );
                     }
+                    this.syncVirtualViewport('resize');
                 }
             });
             this.editorResizeObserver.observe(this.elementRef.nativeElement);
             this.syncScrollContainerResizeObserver();
-
-            let pendingRemeasureIndics: number[] = [];
-            this.indicsOfNeedRemeasured$
-                .pipe(
-                    tap((previousValue: RemeasureConfig) => {
-                        previousValue.indics.forEach((index: number) => {
-                            if (!pendingRemeasureIndics.includes(index)) {
-                                pendingRemeasureIndics.push(index);
-                            }
-                        });
-                    }),
-                    debounceTime(500),
-                    filter(() => pendingRemeasureIndics.length > 0)
-                )
-                .subscribe((previousValue: RemeasureConfig) => {
-                    const changed = measureHeightByIndics(this.editor, pendingRemeasureIndics, 'data-changed');
-                    if (changed) {
-                        if (previousValue.tryUpdateViewport) {
-                            this.tryUpdateVirtualViewport();
-                            if (isDebug) {
-                                debugLog(
-                                    'log',
-                                    'exist pendingRemeasureIndics: ',
-                                    pendingRemeasureIndics,
-                                    'will try to update virtual viewport'
-                                );
-                            }
-                        }
-                    }
-                    pendingRemeasureIndics = [];
-                });
         }
+    }
+
+    private clearWindowInteractionListeners() {
+        this.windowInteractionUnlisteners.forEach(unlisten => unlisten());
+        this.windowInteractionUnlisteners = [];
+        this.isDraggingScrollbar = false;
+        this.isDraggingSelection = false;
     }
 
     private syncScrollContainerResizeObserver() {
@@ -509,17 +578,23 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             return;
         }
         const nextContainer = this.virtualScrollConfig?.scrollContainer ?? null;
+        const nextHost = resolveVirtualScrollHost(this.editor, this.virtualScrollConfig);
+        const nextAnchorStyleEl = nextHost.anchorStyleElement;
+        if (this.observedAnchorStyleElement !== nextAnchorStyleEl) {
+            releaseOverflowAnchorNone(this.observedAnchorStyleElement);
+            this.observedAnchorStyleElement = nextAnchorStyleEl;
+            acquireOverflowAnchorNone(nextAnchorStyleEl);
+        }
         if (
             this.observedScrollContainer === nextContainer &&
             (this.editorScrollContainerResizeObserver || !nextContainer) &&
-            this.windowResizeUnlisten
+            this.windowInteractionUnlisteners.length > 0
         ) {
             return;
         }
         this.editorScrollContainerResizeObserver?.disconnect();
         this.editorScrollContainerResizeObserver = undefined;
-        this.windowResizeUnlisten?.();
-        this.windowResizeUnlisten = undefined;
+        this.clearWindowInteractionListeners();
         this.observedScrollContainer = nextContainer;
         EDITOR_TO_VIEWPORT_HEIGHT.delete(this.editor);
         EDITOR_TO_BUSINESS_TOP.delete(this.editor);
@@ -530,43 +605,105 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         if (nextContainer) {
             const ResizeObserverCtor = (targetWin as (Window & typeof globalThis) | null)?.ResizeObserver ?? ResizeObserver;
             this.editorScrollContainerResizeObserver = new ResizeObserverCtor(() => {
+                const prevHeight = EDITOR_TO_VIEWPORT_HEIGHT.get(this.editor);
                 const height = resolveVirtualScrollHost(this.editor, this.virtualScrollConfig).getViewportHeight();
                 EDITOR_TO_VIEWPORT_HEIGHT.set(this.editor, height);
                 if (isDebug) {
                     debugLog('log', 'editorScrollContainerResizeObserver calc viewport height: ', height);
                     this.virtualTopHeightElement.setAttribute('viewport-height', height.toString());
                 }
+                if (typeof prevHeight === 'number' && Math.abs(height - prevHeight) > 0.5 && this.listRender?.initialized) {
+                    this.tryUpdateVirtualViewport();
+                }
             });
             this.editorScrollContainerResizeObserver.observe(nextContainer);
         }
         if (targetWin) {
-            this.windowResizeUnlisten = this.renderer2.listen(targetWin, 'resize', () => {
+            const addWinListener = <K extends keyof WindowEventMap>(
+                type: K,
+                handler: (event: WindowEventMap[K]) => void,
+                options?: boolean | AddEventListenerOptions
+            ) => {
+                targetWin.addEventListener(type, handler as EventListener, options);
+                this.windowInteractionUnlisteners.push(() => {
+                    targetWin.removeEventListener(type, handler as EventListener, options);
+                });
+            };
+
+            addWinListener('resize', () => {
                 const host = resolveVirtualScrollHost(this.editor, this.virtualScrollConfig);
                 if (host.isWindow) {
+                    const prevHeight = EDITOR_TO_VIEWPORT_HEIGHT.get(this.editor);
                     const height = host.getViewportHeight();
                     EDITOR_TO_VIEWPORT_HEIGHT.set(this.editor, height);
+                    if (typeof prevHeight === 'number' && Math.abs(height - prevHeight) > 0.5 && this.listRender?.initialized) {
+                        this.tryUpdateVirtualViewport();
+                    }
                 }
             });
-        }
-    }
 
-    getChangedIndics(previousValue: Descendant[]) {
-        const remeasureIndics: number[] = [];
-        this.inViewportChildren.forEach((child, index) => {
-            if (previousValue.indexOf(child) === -1) {
-                remeasureIndics.push(this.inViewportIndics[index]);
-            }
-        });
-        return remeasureIndics;
+            addWinListener(
+                'mousedown',
+                (event: MouseEvent) => {
+                    const host = resolveVirtualScrollHost(this.editor, this.virtualScrollConfig);
+                    this.isDraggingScrollbar = host.isPointOnScrollbar(event);
+                    if (
+                        !this.isDraggingScrollbar &&
+                        event.button === 0 &&
+                        !event.defaultPrevented &&
+                        AngularEditor.hasEditableTarget(this.editor, event.target)
+                    ) {
+                        this.isDraggingSelection = true;
+                    } else if (event.button === 0) {
+                        this.isDraggingSelection = false;
+                    }
+                },
+                true
+            );
+
+            const clearAllPointerDrags = () => {
+                this.isDraggingScrollbar = false;
+                this.isDraggingSelection = false;
+            };
+            addWinListener('mouseup', clearAllPointerDrags, true);
+            addWinListener('pointerup', clearAllPointerDrags, true);
+            addWinListener('pointercancel', clearAllPointerDrags, true);
+            addWinListener('dragend', clearAllPointerDrags, true);
+            addWinListener('blur', clearAllPointerDrags);
+
+            addWinListener(
+                'mousemove',
+                (event: MouseEvent) => {
+                    if (typeof event.buttons === 'number' && (event.buttons & 1) === 0) {
+                        this.isDraggingScrollbar = false;
+                        this.isDraggingSelection = false;
+                    }
+                },
+                { capture: true, passive: true }
+            );
+
+            const clearScrollbarDragOnly = () => {
+                this.isDraggingScrollbar = false;
+            };
+            addWinListener('wheel', clearScrollbarDragOnly, { capture: true, passive: true });
+            addWinListener('touchstart', clearScrollbarDragOnly, { capture: true, passive: true });
+            addWinListener('keydown', clearScrollbarDragOnly, true);
+        }
     }
 
     setVirtualSpaceHeight(topHeight: number, bottomHeight?: number) {
         if (!this.virtualScrollInitialized) {
             return;
         }
-        this.virtualTopHeightElement.style.height = `${roundTo(topHeight, 1)}px`;
+        const nextTop = `${roundTo(Math.max(0, topHeight), 1)}px`;
+        if (this.virtualTopHeightElement.style.height !== nextTop) {
+            this.virtualTopHeightElement.style.height = nextTop;
+        }
         if (bottomHeight !== undefined) {
-            this.virtualBottomHeightElement.style.height = `${roundTo(bottomHeight, 1)}px`;
+            const nextBottom = `${roundTo(Math.max(0, bottomHeight), 1)}px`;
+            if (this.virtualBottomHeightElement.style.height !== nextBottom) {
+                this.virtualBottomHeightElement.style.height = nextBottom;
+            }
         }
     }
 
@@ -585,378 +722,403 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         return roundTo(rect.height, 1);
     }
 
-    appendPreRenderingToViewport(visibleStates: boolean[]) {
-        let preRenderingCount = 0;
-        const childrenWithPreRendering = [...this.inViewportChildren];
-        const childrenWithPreRenderingIndics = [...this.inViewportIndics];
-        const firstIndex = this.inViewportIndics[0];
-        for (let index = firstIndex - 1; index >= 0; index--) {
-            const element = this.editor.children[index] as Element;
-            if (visibleStates[index]) {
-                childrenWithPreRendering.unshift(element);
-                childrenWithPreRenderingIndics.unshift(index);
-                preRenderingCount = 1;
-                break;
-            }
+    private resolveEffectiveScrollTop(host: VirtualScrollHost): number {
+        const liveTop = host.getScrollTop();
+        if (liveTop > 0) {
+            this.useSyntheticConfigScrollTop = false;
+            return liveTop;
         }
-        const lastIndex = this.inViewportIndics[this.inViewportIndics.length - 1];
-        for (let index = lastIndex + 1; index < this.editor.children.length; index++) {
-            const element = this.editor.children[index] as Element;
-            if (visibleStates[index]) {
-                childrenWithPreRendering.push(element);
-                childrenWithPreRenderingIndics.push(index);
-                break;
-            }
+        if (this.useSyntheticConfigScrollTop) {
+            return Math.max(0, this.virtualScrollConfig?.scrollTop ?? 0);
         }
-        return { preRenderingCount, childrenWithPreRendering, childrenWithPreRenderingIndics };
+        return liveTop;
     }
 
-    calculateIndicsStartAndEndBySelection() {
-        if (!this.editor.selection) {
+    private resolveElementDomNode(element: Element, keyId?: string): HTMLElement | null {
+        const view = ELEMENT_TO_COMPONENT.get(element) as { nativeElement?: HTMLElement } | undefined;
+        if (view?.nativeElement) {
+            return view.nativeElement;
+        }
+        const domNode = NODE_TO_ELEMENT.get(element);
+        if (domNode) {
+            return domNode;
+        }
+        if (keyId && this.elementRef?.nativeElement) {
+            return this.elementRef.nativeElement.querySelector(`[data-slate-key="${keyId}"]`);
+        }
+        return null;
+    }
+
+    private measureMountedBlockRects(host: VirtualScrollHost): RenderedBlockRect[] {
+        const nonFloatingRects: RenderedBlockRect[] = [];
+        const allRects: RenderedBlockRect[] = [];
+        for (let i = 0; i < this.inViewportChildren.length; i++) {
+            const child = this.inViewportChildren[i];
+            const docIndex = this.inViewportIndics[i];
+            const key = AngularEditor.findKey(this.editor, child).id;
+            const domNode = this.resolveElementDomNode(child, key);
+            const rect = host.measureBlockRectFromViewport(docIndex, key, domNode);
+            if (rect) {
+                allRects.push(rect);
+                if (!this.editor.isFloating(child)) {
+                    nonFloatingRects.push(rect);
+                }
+            }
+        }
+        return nonFloatingRects.length > 0 ? nonFloatingRects : allRects;
+    }
+
+    private measureBlockRectByKey(host: VirtualScrollHost, anchorKey: string): RenderedBlockRect | null {
+        for (let i = 0; i < this.inViewportChildren.length; i++) {
+            const child = this.inViewportChildren[i];
+            const key = AngularEditor.findKey(this.editor, child).id;
+            if (key === anchorKey) {
+                const domNode = this.resolveElementDomNode(child, key);
+                return host.measureBlockRectFromViewport(this.inViewportIndics[i], key, domNode);
+            }
+        }
+        return null;
+    }
+
+    private measureMountedBlockHeights(onlyKeysMissingFrom?: ReadonlySet<string>): boolean {
+        let hasChanged = false;
+        for (let i = 0; i < this.inViewportChildren.length; i++) {
+            const element = this.inViewportChildren[i];
+            if (this.editor.isFloating(element)) {
+                continue;
+            }
+            const key = AngularEditor.findKey(this.editor, element).id;
+            const previousHeight = getCachedHeightByElement(this.editor, element);
+            if (onlyKeysMissingFrom && onlyKeysMissingFrom.has(key) && previousHeight !== null) {
+                continue;
+            }
+            const measuredHeight = calcHeightByElement(this.editor, element);
+            if (typeof measuredHeight === 'number' && measuredHeight !== previousHeight) {
+                hasChanged = true;
+            }
+        }
+        return hasChanged;
+    }
+
+    private updateBaselineAnchor(host: VirtualScrollHost, viewportHeight: number) {
+        if (this.useSyntheticConfigScrollTop || this.inViewportChildren.length === 0) {
+            this.baselineAnchor = null;
             return;
         }
-        const isBackward = Range.isBackward(this.editor.selection);
-        const anchorIndex = this.editor.selection.anchor.path[0];
-        const focusIndex = this.editor.selection.focus.path[0];
-        let minStartIndex = anchorIndex;
-        let minEndIndex = focusIndex;
-        if (isBackward) {
-            minStartIndex = focusIndex;
-            minEndIndex = anchorIndex;
+        const rects = this.measureMountedBlockRects(host);
+        this.baselineAnchor = selectVisualAnchor(rects, viewportHeight);
+        this.baselineScrollTop = host.getScrollTop();
+    }
+
+    private shouldAutoScrollSelection(): boolean {
+        const selection = this.editor.selection;
+        const operations = this.editor.operations;
+        if (!selection || !operations || operations.length === 0) {
+            return false;
         }
-        if (minStartIndex < this.inViewportIndics[0]) {
-            minStartIndex = this.inViewportIndics[0];
+        const [start, end] = Range.edges(selection);
+        const minBlockIndex = start.path[0];
+        const maxBlockIndex = end.path[0];
+
+        for (const op of operations) {
+            if (op.type === 'set_selection') {
+                return true;
+            }
+            if (!('path' in op) || !op.path || op.path.length === 0) {
+                continue;
+            }
+            if (op.type === 'remove_node' && op.path.length === 1) {
+                // Top-level removals strictly above the selected block slide the surviving block
+                // into `op.path[0]` without modifying or moving the user's selection.
+                continue;
+            }
+            const opBlockIndex = op.path[0];
+            if (opBlockIndex >= minBlockIndex && opBlockIndex <= maxBlockIndex) {
+                return true;
+            }
+            if (
+                op.type === 'merge_node' &&
+                op.path.length === 1 &&
+                opBlockIndex - 1 >= minBlockIndex &&
+                opBlockIndex - 1 <= maxBlockIndex
+            ) {
+                return true;
+            }
         }
-        if (minEndIndex > this.inViewportIndics[this.inViewportIndics.length - 1]) {
-            minEndIndex = this.inViewportIndics[this.inViewportIndics.length - 1];
+        return false;
+    }
+
+    private pickVisualAnchor(
+        mode: 'init' | 'scroll' | 'mutation' | 'resize',
+        beforeRects: readonly RenderedBlockRect[],
+        viewportHeight: number,
+        nextMountedKeys: ReadonlySet<string>,
+        currentScrollTop: number,
+        addedBlocksAbovePreviousFirst: boolean
+    ): VisualAnchorSnapshot | null {
+        if (mode === 'init' || beforeRects.length === 0 || nextMountedKeys.size === 0) {
+            return null;
         }
-        return { minStartIndex, minEndIndex };
+        if (mode === 'mutation') {
+            if (currentScrollTop <= 0 && !addedBlocksAbovePreviousFirst) {
+                return null;
+            }
+            const primaryBefore = selectVisualAnchor(beforeRects, viewportHeight);
+            if (!primaryBefore || !nextMountedKeys.has(primaryBefore.key)) {
+                return null;
+            }
+            return primaryBefore;
+        }
+        return selectVisualAnchor(beforeRects, viewportHeight, nextMountedKeys);
     }
 
     private tryUpdateVirtualViewport() {
         if (isDebug) {
             debugLog('log', 'tryUpdateVirtualViewport');
         }
-        const isFromScrollTo = EDITOR_TO_IS_FROM_SCROLL_TO.get(this.editor);
-        if (this.inViewportIndics.length > 0 && !isFromScrollTo) {
-            const realTopHeight = this.getActualVirtualTopHeight();
-            const visibleStates = this.editor.getAllVisibleStates();
-            const accumulateTopHeigh = calculateAccumulatedTopHeight(this.editor, this.inViewportIndics[0], visibleStates);
-            this.setTopHeightDebugInfo(accumulateTopHeigh, this.inViewportIndics[0] - 1);
-            if (realTopHeight !== accumulateTopHeigh && Math.abs(realTopHeight - accumulateTopHeigh) > 1) {
-                if (isDebug) {
-                    debugLog('log', 'update top height since dirty state，增加高度: ', accumulateTopHeigh - realTopHeight);
-                }
-                this.setVirtualSpaceHeight(accumulateTopHeigh);
-                return;
-            }
+        if (this.tryUpdateVirtualViewportAnimId) {
+            cancelAnimationFrame(this.tryUpdateVirtualViewportAnimId);
         }
-        this.tryUpdateVirtualViewportAnimId && cancelAnimationFrame(this.tryUpdateVirtualViewportAnimId);
         this.tryUpdateVirtualViewportAnimId = requestAnimationFrame(() => {
-            if (isDebug) {
-                debugLog('log', 'tryUpdateVirtualViewport Anim start');
-            }
-            const visibleStates = this.editor.getAllVisibleStates();
-            let virtualView = this.calculateVirtualViewport(visibleStates);
-            let diff = this.diffVirtualViewport(virtualView);
-            if (diff.isDifferent && diff.needRemoveOnTop && !isFromScrollTo) {
-                const remeasureIndics = diff.changedIndexesOfTop;
-                const changed = measureHeightByIndics(this.editor, remeasureIndics, 'need-remove-from-top');
-                if (changed) {
-                    virtualView = this.calculateVirtualViewport(visibleStates);
-                    diff = this.diffVirtualViewport(virtualView, 'second');
-                    if (!diff.isDifferent && isDebug) {
-                        debugLog('log', 'viewport need not change after remeasure');
-                    }
-                }
-            }
-            if (diff.isDifferent) {
-                this.applyVirtualView(virtualView);
-                if (this.listRender.initialized) {
-                    const { preRenderingCount, childrenWithPreRendering, childrenWithPreRenderingIndics } =
-                        this.appendPreRenderingToViewport(visibleStates);
-                    if (isDebugUpdate) {
-                        debugLog('log', 'tryUpdateVirtualViewport update list render');
-                    }
-                    this.listRender.update(
-                        childrenWithPreRendering,
-                        this.editor,
-                        this.context,
-                        preRenderingCount,
-                        childrenWithPreRenderingIndics
-                    );
-                    if (diff.needAddOnTop && !isFromScrollTo && diff.changedIndexesOfTop.length === 1) {
-                        const remeasureAddedIndics = diff.changedIndexesOfTop;
-                        if (isDebug) {
-                            debugLog('log', 'needAddOnTop to remeasure heights: ', remeasureAddedIndics);
-                        }
-                        const startIndexBeforeAdd = diff.changedIndexesOfTop[diff.changedIndexesOfTop.length - 1] + 1;
-                        const topHeightBeforeAdd = virtualView.accumulatedHeights![startIndexBeforeAdd];
-                        const changed = measureHeightByIndics(this.editor, remeasureAddedIndics, 'need-add-from-top');
-                        if (changed) {
-                            const newHeights = buildHeightsAndAccumulatedHeights(this.editor, visibleStates);
-                            const actualTopHeightAfterAdd = newHeights.accumulatedHeights[startIndexBeforeAdd];
-                            const newTopHeight = virtualView.top - (actualTopHeightAfterAdd - topHeightBeforeAdd);
-                            this.setTopHeightDebugInfo(
-                                newHeights.accumulatedHeights[this.inViewportIndics[0]],
-                                this.inViewportIndics[0] - 1
-                            );
-                            if (topHeightBeforeAdd !== actualTopHeightAfterAdd) {
-                                this.setVirtualSpaceHeight(newTopHeight);
-                                if (isDebug) {
-                                    debugLog(
-                                        'log',
-                                        `update top height since will add element in top，减去高度: ${actualTopHeightAfterAdd - topHeightBeforeAdd}`
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    if (this.editor.selection) {
-                        this.toNativeSelection(false);
-                    }
-                }
-            }
-            if (isDebug) {
-                debugLog('log', 'tryUpdateVirtualViewport Anim end');
-            }
+            this.tryUpdateVirtualViewportAnimId = 0;
+            this.syncVirtualViewport('scroll');
         });
     }
 
-    private calculateVirtualViewport(visibleStates: boolean[]) {
+    private syncVirtualViewport(mode: 'init' | 'scroll' | 'mutation' | 'resize') {
+        if (!this.isEnabledVirtualScroll() || !this.virtualScrollInitialized) {
+            return;
+        }
+        if (mode !== 'scroll' && this.tryUpdateVirtualViewportAnimId) {
+            cancelAnimationFrame(this.tryUpdateVirtualViewportAnimId);
+            this.tryUpdateVirtualViewportAnimId = 0;
+        }
+
         const children = (this.editor.children || []) as Element[];
-        if (!children.length || !this.isEnabledVirtualScroll()) {
-            return {
-                inViewportChildren: children,
-                inViewportIndics: [],
-                top: 0,
-                bottom: 0,
-                heights: []
-            };
-        }
-        const scrollTop = this.virtualScrollConfig.scrollTop;
-        let viewportHeight = getViewportHeight(this.editor);
-        const elementLength = children.length;
-        let businessTop = EDITOR_TO_BUSINESS_TOP.get(this.editor);
-        if (businessTop === undefined || (businessTop === 0 && this.virtualScrollConfig.scrollTop > 0)) {
-            const measuredBusinessTop = calcBusinessTop(this.editor);
-            if (this.virtualScrollConfig.scrollTop > 0 || measuredBusinessTop < 0) {
-                businessTop = measuredBusinessTop;
-            } else {
-                EDITOR_TO_BUSINESS_TOP.delete(this.editor);
-                businessTop = 0;
+        if (children.length === 0) {
+            this.inViewportChildren = [];
+            this.inViewportIndics = [];
+            this.baselineAnchor = null;
+            this.setVirtualSpaceHeight(0, 0);
+            if (this.listRender.initialized) {
+                this.listRender.update([], this.editor, this.context, []);
             }
+            return;
         }
-        const { heights, accumulatedHeights } = buildHeightsAndAccumulatedHeights(this.editor, visibleStates);
-        let startPosition = Math.max(scrollTop - businessTop, 0);
-        let endPosition = startPosition + viewportHeight;
-        if (scrollTop < businessTop) {
-            endPosition = startPosition + viewportHeight - (businessTop - scrollTop);
-        }
-        let accumulatedOffset = 0;
-        const inViewportChildren: Element[] = [];
-        const inViewportIndics: number[] = [];
-        const indicsBySelection = this.calculateIndicsStartAndEndBySelection();
-        if (isDebug) {
-            debugLog('log', 'indicsBySelection: ', indicsBySelection);
-        }
-        for (let i = 0; i < elementLength; i++) {
-            const currentHeight = heights[i];
-            const nextOffset = accumulatedOffset + currentHeight;
-            const isVisible = visibleStates[i];
-            if (!isVisible) {
-                accumulatedOffset = nextOffset;
-                continue;
+
+        const host = resolveVirtualScrollHost(this.editor, this.virtualScrollConfig);
+        const viewportHeight = getViewportHeight(this.editor);
+        const overscanPx = this.virtualScrollConfig?.overscanPx;
+        const isFloating = (index: number) => this.editor.isFloating(children[index]);
+        const isFromScrollTo = !!EDITOR_TO_IS_FROM_SCROLL_TO.get(this.editor);
+
+        let indicesChangedAcrossPasses = false;
+
+        for (let pass = 0; pass < 2; pass++) {
+            const effectiveMode = mode === 'resize' && pass > 0 ? 'scroll' : mode;
+            const prePassLiveScrollTop = host.getScrollTop();
+            const currentScrollTop = this.resolveEffectiveScrollTop(host);
+            let candidateAnchor: VisualAnchorSnapshot | null = null;
+
+            if (effectiveMode === 'resize') {
+                if (!isFromScrollTo && !this.isDraggingScrollbar) {
+                    candidateAnchor = projectAnchorOffsetForScroll(this.baselineAnchor, this.baselineScrollTop, currentScrollTop);
+                }
+                this.keyHeightMap.clear();
+                this.measureMountedBlockHeights();
             }
-            if (
-                (indicsBySelection && i > indicsBySelection.minEndIndex && accumulatedOffset >= endPosition) ||
-                (!indicsBySelection && accumulatedOffset >= endPosition)
-            ) {
+
+            const beforeRects =
+                this.listRender.initialized && effectiveMode !== 'init' && effectiveMode !== 'resize'
+                    ? this.measureMountedBlockRects(host)
+                    : [];
+
+            if (effectiveMode === 'mutation' && !isFromScrollTo && !this.isDraggingScrollbar && currentScrollTop > 0) {
+                candidateAnchor = selectVisualAnchor(beforeRects, viewportHeight);
+            }
+
+            const previousMountedKeys = new Set<string>();
+            for (let i = 0; i < this.inViewportChildren.length; i++) {
+                previousMountedKeys.add(AngularEditor.findKey(this.editor, this.inViewportChildren[i]).id);
+            }
+            const previousFirstIndex = this.inViewportIndics.length > 0 ? this.inViewportIndics[0] : -1;
+
+            const visibleStates = this.editor.getAllVisibleStates();
+            const businessTop = this.useSyntheticConfigScrollTop
+                ? (EDITOR_TO_BUSINESS_TOP.get(this.editor) ?? 0)
+                : calcBusinessTop(this.editor);
+
+            const heightsSnapshot = buildHeightsAndAccumulatedHeights(this.editor, visibleStates, candidateAnchor?.key);
+            const selectionPinRange = resolveSelectionPinRange({
+                selection: this.editor.selection,
+                previousRenderedIndices: this.inViewportIndics,
+                totalCount: children.length,
+                isDraggingSelection: this.isDraggingSelection,
+                isComposing: this.isComposing
+            });
+
+            let sliceScrollTop = currentScrollTop;
+            let preSlicedAnchor: VisualAnchorSnapshot | null = null;
+            if (candidateAnchor && !this.useSyntheticConfigScrollTop && heightsSnapshot.targetIndex >= 0) {
+                const anchorNewIndex = heightsSnapshot.targetIndex;
+                const rawTargetScrollTop =
+                    businessTop + (heightsSnapshot.accumulatedHeights[anchorNewIndex] ?? 0) - candidateAnchor.offsetTopFromViewport;
+                const maxEstimatedScrollTop = Math.max(0, businessTop + heightsSnapshot.totalHeight - viewportHeight);
+                sliceScrollTop = Math.max(0, Math.min(rawTargetScrollTop, maxEstimatedScrollTop));
+                preSlicedAnchor = {
+                    key: candidateAnchor.key,
+                    index: anchorNewIndex,
+                    offsetTopFromViewport: candidateAnchor.offsetTopFromViewport
+                };
+            }
+
+            const windowResult = calculateViewportWindow({
+                scrollTop: sliceScrollTop,
+                businessTop,
+                viewportHeight,
+                overscanPx,
+                heights: heightsSnapshot.heights,
+                accumulatedHeights: heightsSnapshot.accumulatedHeights,
+                visibleStates,
+                isFloating,
+                selectionPinRange
+            });
+
+            const sameIndices = areIndexArraysEqual(windowResult.indices, this.inViewportIndics);
+            const currentTopSpacer = parseFloat(this.virtualTopHeightElement.style.height || '0') || 0;
+            const currentBottomSpacer = parseFloat(this.virtualBottomHeightElement.style.height || '0') || 0;
+            const spacersMatch =
+                Math.abs(currentTopSpacer - windowResult.topHeight) <= 0.5 &&
+                Math.abs(currentBottomSpacer - windowResult.bottomHeight) <= 0.5;
+
+            if (effectiveMode === 'scroll' && this.listRender.initialized && sameIndices && spacersMatch) {
+                this.updateBaselineAnchor(host, viewportHeight);
                 break;
             }
-            if (
-                (indicsBySelection && i < indicsBySelection.minStartIndex && nextOffset <= startPosition) ||
-                (!indicsBySelection && nextOffset <= startPosition)
-            ) {
-                accumulatedOffset = nextOffset;
-                continue;
+
+            if (!sameIndices) {
+                indicesChangedAcrossPasses = true;
             }
-            inViewportChildren.push(children[i]);
-            inViewportIndics.push(i);
-            accumulatedOffset = nextOffset;
+
+            const nextChildren = windowResult.indices.map(index => children[index]);
+            const nextMountedKeys = new Set<string>();
+            for (let i = 0; i < nextChildren.length; i++) {
+                nextMountedKeys.add(AngularEditor.findKey(this.editor, nextChildren[i]).id);
+            }
+            const addedBlocksAbovePreviousFirst =
+                previousFirstIndex >= 0 && windowResult.indices.length > 0 && windowResult.indices[0] < previousFirstIndex;
+
+            let anchor: VisualAnchorSnapshot | null = null;
+            if (effectiveMode === 'resize') {
+                anchor = preSlicedAnchor && nextMountedKeys.has(preSlicedAnchor.key) ? preSlicedAnchor : null;
+            } else if (effectiveMode === 'mutation') {
+                anchor = preSlicedAnchor
+                    ? nextMountedKeys.has(preSlicedAnchor.key)
+                        ? preSlicedAnchor
+                        : null
+                    : this.pickVisualAnchor(
+                          effectiveMode,
+                          beforeRects,
+                          viewportHeight,
+                          nextMountedKeys,
+                          currentScrollTop,
+                          addedBlocksAbovePreviousFirst
+                      );
+            } else {
+                anchor = this.pickVisualAnchor(
+                    effectiveMode,
+                    beforeRects,
+                    viewportHeight,
+                    nextMountedKeys,
+                    currentScrollTop,
+                    addedBlocksAbovePreviousFirst
+                );
+            }
+
+            this.inViewportIndics = windowResult.indices;
+            this.inViewportChildren = nextChildren;
+            this.setVirtualSpaceHeight(windowResult.topHeight, windowResult.bottomHeight);
+
+            if (!this.listRender.initialized) {
+                this.listRender.initialize(nextChildren, this.editor, this.context, windowResult.indices);
+            } else {
+                if (isDebugUpdate) {
+                    debugLog('log', 'syncVirtualViewport update list render, mode:', effectiveMode);
+                }
+                this.listRender.update(nextChildren, this.editor, this.context, windowResult.indices);
+            }
+
+            this.measureMountedBlockHeights(effectiveMode === 'scroll' ? previousMountedKeys : undefined);
+
+            const reconciledSnapshot = buildHeightsAndAccumulatedHeights(this.editor, visibleStates);
+            if (windowResult.indices.length > 0) {
+                const firstRendered = windowResult.indices[0];
+                const lastRendered = windowResult.indices[windowResult.indices.length - 1];
+                const exactTopHeight = roundTo(reconciledSnapshot.accumulatedHeights[firstRendered] ?? 0, 1);
+                const exactBottomHeight = roundTo(
+                    Math.max(0, reconciledSnapshot.totalHeight - (reconciledSnapshot.accumulatedHeights[lastRendered + 1] ?? 0)),
+                    1
+                );
+                this.setVirtualSpaceHeight(exactTopHeight, exactBottomHeight);
+                this.setTopHeightDebugInfo(exactTopHeight, firstRendered - 1);
+            } else {
+                this.setVirtualSpaceHeight(0, 0);
+                this.setTopHeightDebugInfo(0, -1);
+            }
+
+            if (anchor && !this.useSyntheticConfigScrollTop) {
+                const nextAnchorRect = this.measureBlockRectByKey(host, anchor.key);
+                const liveScrollTop = host.getScrollTop();
+                const delta = computeAnchorScrollAdjustment({
+                    anchor,
+                    nextOffsetTopFromViewport: nextAnchorRect?.offsetTopFromViewport,
+                    currentScrollTop: liveScrollTop,
+                    isFromScrollTo,
+                    isDraggingScrollbar: this.isDraggingScrollbar
+                });
+                if (delta !== 0) {
+                    host.setScrollTop(liveScrollTop + delta);
+                }
+            }
+
+            if (!this.useSyntheticConfigScrollTop) {
+                const finalLiveScrollTop = host.getScrollTop();
+                if (Math.abs(finalLiveScrollTop - prePassLiveScrollTop) > 0.5) {
+                    this.scrollEchoGuard.recordProgrammaticScroll(finalLiveScrollTop);
+                }
+            }
+
+            if (pass === 0 && !this.useSyntheticConfigScrollTop && windowResult.indices.length > 0) {
+                const postScrollTop = host.getScrollTop();
+                const postBusinessTop = calcBusinessTop(this.editor);
+                const visibleCoverageCheck = calculateViewportWindow({
+                    scrollTop: postScrollTop,
+                    businessTop: postBusinessTop,
+                    viewportHeight,
+                    overscanPx: 0,
+                    heights: reconciledSnapshot.heights,
+                    accumulatedHeights: reconciledSnapshot.accumulatedHeights,
+                    visibleStates,
+                    isFloating
+                });
+                const firstMounted = windowResult.indices[0];
+                const lastMounted = windowResult.indices[windowResult.indices.length - 1];
+                const uncoveredVisible =
+                    visibleCoverageCheck.indices.length > 0 &&
+                    (visibleCoverageCheck.indices[0] < firstMounted ||
+                        visibleCoverageCheck.indices[visibleCoverageCheck.indices.length - 1] > lastMounted);
+                if (uncoveredVisible) {
+                    continue;
+                }
+            }
+            break;
         }
 
-        if (inViewportIndics.length === 0) {
-            inViewportChildren.push(...children);
-            inViewportIndics.push(...Array.from({ length: elementLength }, (_, i) => i));
-        } else {
-            const lastIndex = inViewportIndics[inViewportIndics.length - 1];
-            for (let i = lastIndex + 1; i < elementLength; i++) {
-                if (this.editor.isFloating(children[i])) {
-                    inViewportChildren.push(children[i]);
-                    inViewportIndics.push(i);
-                } else {
-                    break;
-                }
-            }
-        }
-        const inViewportStartIndex = inViewportIndics[0];
-        const inViewportEndIndex = inViewportIndics[inViewportIndics.length - 1];
-        const top = accumulatedHeights[inViewportStartIndex];
-        const bottom = accumulatedHeights[elementLength] - accumulatedHeights[inViewportEndIndex + 1];
-        return {
-            inViewportChildren,
-            inViewportIndics,
-            top,
-            bottom,
-            heights,
-            accumulatedHeights
-        };
-    }
+        this.updateBaselineAnchor(host, viewportHeight);
 
-    private applyVirtualView(virtualView: VirtualViewResult) {
-        this.inViewportChildren = virtualView.inViewportChildren;
-        this.setVirtualSpaceHeight(virtualView.top, virtualView.bottom);
-        this.inViewportIndics = virtualView.inViewportIndics;
-        this.setTopHeightDebugInfo(virtualView.top, this.inViewportIndics[0] - 1);
-    }
-
-    private diffVirtualViewport(virtualView: VirtualViewResult, stage: 'first' | 'second' | 'onChange' = 'first') {
-        if (!this.inViewportChildren.length) {
-            if (isDebug) {
-                debugLog('log', 'diffVirtualViewport', stage, 'empty inViewportChildren', virtualView.inViewportIndics);
-            }
-            return {
-                isDifferent: true,
-                changedIndexesOfTop: [],
-                changedIndexesOfBottom: []
-            };
+        if (mode === 'scroll' && indicesChangedAcrossPasses && this.editor.selection) {
+            this.toNativeSelection(false);
         }
-        const oldIndexesInViewport = [...this.inViewportIndics];
-        const newIndexesInViewport = [...virtualView.inViewportIndics];
-        const firstNewIndex = newIndexesInViewport[0];
-        const lastNewIndex = newIndexesInViewport[newIndexesInViewport.length - 1];
-        const firstOldIndex = oldIndexesInViewport[0];
-        const lastOldIndex = oldIndexesInViewport[oldIndexesInViewport.length - 1];
-        const isSameViewport =
-            oldIndexesInViewport.length === newIndexesInViewport.length &&
-            oldIndexesInViewport.every((index, i) => index === newIndexesInViewport[i]);
-        if (firstNewIndex === firstOldIndex && lastNewIndex === lastOldIndex) {
-            return {
-                isDifferent: !isSameViewport,
-                changedIndexesOfTop: [],
-                changedIndexesOfBottom: []
-            };
-        }
-        if (firstNewIndex !== firstOldIndex || lastNewIndex !== lastOldIndex) {
-            const changedIndexesOfTop = [];
-            const changedIndexesOfBottom = [];
-            const needRemoveOnTop = firstNewIndex !== firstOldIndex && firstNewIndex > firstOldIndex;
-            const needAddOnTop = firstNewIndex !== firstOldIndex && firstNewIndex < firstOldIndex;
-            const needRemoveOnBottom = lastNewIndex !== lastOldIndex && lastOldIndex > lastNewIndex;
-            const needAddOnBottom = lastNewIndex !== lastOldIndex && lastOldIndex < lastNewIndex;
-            if (needRemoveOnTop || needAddOnBottom) {
-                // 向下
-                for (let index = 0; index < oldIndexesInViewport.length; index++) {
-                    const element = oldIndexesInViewport[index];
-                    if (!newIndexesInViewport.includes(element)) {
-                        changedIndexesOfTop.push(element);
-                    } else {
-                        break;
-                    }
-                }
-                for (let index = newIndexesInViewport.length - 1; index >= 0; index--) {
-                    const element = newIndexesInViewport[index];
-                    if (!oldIndexesInViewport.includes(element)) {
-                        changedIndexesOfBottom.push(element);
-                    } else {
-                        break;
-                    }
-                }
-            } else if (needAddOnTop || needRemoveOnBottom) {
-                // 向上
-                for (let index = 0; index < newIndexesInViewport.length; index++) {
-                    const element = newIndexesInViewport[index];
-                    if (!oldIndexesInViewport.includes(element)) {
-                        changedIndexesOfTop.push(element);
-                    } else {
-                        break;
-                    }
-                }
-                for (let index = oldIndexesInViewport.length - 1; index >= 0; index--) {
-                    const element = oldIndexesInViewport[index];
-                    if (!newIndexesInViewport.includes(element)) {
-                        changedIndexesOfBottom.push(element);
-                    } else {
-                        break;
-                    }
-                }
-            }
-            if (isDebug) {
-                debugLog('log', `====== diffVirtualViewport stage: ${stage} ======`);
-                debugLog('log', 'oldIndexesInViewport:', oldIndexesInViewport);
-                debugLog('log', 'newIndexesInViewport:', newIndexesInViewport);
-                // this.editor.children[index] will be undefined when it is removed
-                debugLog(
-                    'log',
-                    'changedIndexesOfTop:',
-                    needRemoveOnTop ? '-' : needAddOnTop ? '+' : '-',
-                    changedIndexesOfTop,
-                    changedIndexesOfTop.map(
-                        index =>
-                            (this.editor.children[index] &&
-                                getCachedHeightByElement(this.editor, this.editor.children[index] as Element)) ||
-                            0
-                    )
-                );
-                debugLog(
-                    'log',
-                    'changedIndexesOfBottom:',
-                    needAddOnBottom ? '+' : needRemoveOnBottom ? '-' : '+',
-                    changedIndexesOfBottom,
-                    changedIndexesOfBottom.map(
-                        index =>
-                            (this.editor.children[index] &&
-                                getCachedHeightByElement(this.editor, this.editor.children[index] as Element)) ||
-                            0
-                    )
-                );
-                const needTop = virtualView.heights.slice(0, newIndexesInViewport[0]).reduce((acc, height) => acc + height, 0);
-                const needBottom = virtualView.heights
-                    .slice(newIndexesInViewport[newIndexesInViewport.length - 1] + 1)
-                    .reduce((acc, height) => acc + height, 0);
-                debugLog(
-                    'log',
-                    needTop - parseFloat(this.virtualTopHeightElement.style.height),
-                    'newTopHeight:',
-                    needTop,
-                    'prevTopHeight:',
-                    parseFloat(this.virtualTopHeightElement.style.height)
-                );
-                debugLog(
-                    'log',
-                    'newBottomHeight:',
-                    needBottom,
-                    'prevBottomHeight:',
-                    parseFloat(this.virtualBottomHeightElement.style.height)
-                );
-                debugLog('warn', '=========== Dividing line ===========');
-            }
-            return {
-                isDifferent: true,
-                needRemoveOnTop,
-                needAddOnTop,
-                needRemoveOnBottom,
-                needAddOnBottom,
-                changedIndexesOfTop,
-                changedIndexesOfBottom
-            };
-        }
-        return {
-            isDifferent: false,
-            changedIndexesOfTop: [],
-            changedIndexesOfBottom: []
-        };
     }
 
     //#region event proxy
@@ -1080,8 +1242,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
 
             const hasDomSelection = domSelection.type !== 'None';
 
-            // If the DOM selection is properly unset, we're done.
-            if (!selection && !hasDomSelection) {
+            // If the DOM selection is properly unset, we're done (unless virtual scroll must bring an offscreen active selection into view).
+            if (!selection && !hasDomSelection && !(this.isEnabledVirtualScroll() && modelSelection && autoScroll)) {
                 return;
             }
 
@@ -1160,14 +1322,15 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             }
 
             setTimeout(() => {
-                if (
-                    this.isEnabledVirtualScroll() &&
-                    !selection &&
-                    this.editor.selection &&
-                    autoScroll &&
-                    this.virtualScrollConfig.scrollContainer
-                ) {
-                    this.virtualScrollConfig.scrollContainer.scrollTop = this.virtualScrollConfig.scrollContainer.scrollTop + 100;
+                if (this.isEnabledVirtualScroll() && !selection && this.editor.selection && autoScroll) {
+                    const targetIndex = this.editor.selection.focus.path[0];
+                    const targetElement = this.editor.children[targetIndex] as Element | undefined;
+                    if (targetElement) {
+                        const host = resolveVirtualScrollHost(this.editor, this.virtualScrollConfig);
+                        scrollToElement(this.editor, targetElement, top => {
+                            host.setScrollTop(top);
+                        });
+                    }
                     this.isUpdatingSelection = false;
                     return;
                 } else {
@@ -1203,7 +1366,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         } else {
             const visibleResult = this.getVisibleChildren();
             visibleStates = visibleResult.visibleStates;
-            this.listRender.update(visibleResult.visibleChildren, this.editor, this.context, 0, visibleResult.visibleIndics);
+            this.listRender.update(visibleResult.visibleChildren, this.editor, this.context, visibleResult.visibleIndics);
         }
         // repair collaborative editing when Chinese input is interrupted by other users' cursors
         // when the DOMElement where the selection is located is removed
@@ -1254,7 +1417,8 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 Transforms.deselect(this.editor);
                 return;
             }
-            this.toNativeSelection(true, visibleStates, this.isEnabledVirtualScroll() ? undefined : visibleSelection);
+            const autoScroll = this.isEnabledVirtualScroll() ? this.shouldAutoScrollSelection() : true;
+            this.toNativeSelection(autoScroll, visibleStates, this.isEnabledVirtualScroll() ? undefined : visibleSelection);
         } else {
             EDITOR_TO_CLAMPED_SELECTION.delete(this.editor);
             this.toNativeSelection();
@@ -1268,74 +1432,16 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 this.updateListRenderAndRemeasureHeights('render');
             } else {
                 const { visibleChildren, visibleIndics } = this.getVisibleChildren();
-                this.listRender.update(visibleChildren, this.editor, this.context, 0, visibleIndics);
+                this.listRender.update(visibleChildren, this.editor, this.context, visibleIndics);
             }
         }
     }
 
     updateListRenderAndRemeasureHeights(origin: 'render' | 'forceRender') {
-        const operations = this.editor.operations;
-        const firstIndex = this.inViewportIndics[0];
-        const operationsOfFirstElementMerged = operations.filter(
-            op => op.type === 'merge_node' && op.path.length === 1 && firstIndex === op.path[0] - 1
-        );
-        const operationsOfFirstElementSplitted = operations.filter(
-            op => op.type === 'split_node' && op.path.length === 1 && firstIndex === op.path[0]
-        );
-        const mutationOfFirstElementHeight = operationsOfFirstElementSplitted.length > 0 || operationsOfFirstElementMerged.length > 0;
-        const visibleStates = this.editor.getAllVisibleStates();
-        const previousInViewportChildren = [...this.inViewportChildren];
-        // the first element height will reset to default height when split or merge
-        // if the most top content of the first element is not in viewport, the change of height will cause the viewport to scroll
-        // to keep viewport stable, we need to use the current inViewportIndics temporarily
-        if (mutationOfFirstElementHeight) {
-            const newInViewportIndics: number[] = [];
-            const newInViewportChildren: Element[] = [];
-            this.inViewportIndics.forEach(index => {
-                const element = this.editor.children[index] as Element;
-                const isVisible = visibleStates[index];
-                if (isVisible) {
-                    newInViewportIndics.push(index);
-                    newInViewportChildren.push(element);
-                }
-            });
-            if (operationsOfFirstElementSplitted.length > 0) {
-                const lastIndex = newInViewportIndics[newInViewportIndics.length - 1];
-                for (let i = lastIndex + 1; i < this.editor.children.length; i++) {
-                    const element = this.editor.children[i] as Element;
-                    const isVisible = visibleStates[i];
-                    if (isVisible) {
-                        newInViewportIndics.push(i);
-                        newInViewportChildren.push(element);
-                        break;
-                    }
-                }
-            }
-            this.inViewportIndics = newInViewportIndics;
-            this.inViewportChildren = newInViewportChildren;
-        } else {
-            let virtualView = this.calculateVirtualViewport(visibleStates);
-            let diff = this.diffVirtualViewport(virtualView, 'onChange');
-            if (diff.isDifferent && diff.needRemoveOnTop) {
-                const remeasureIndics = diff.changedIndexesOfTop;
-                const changed = measureHeightByIndics(this.editor, remeasureIndics, 'need-remove-from-top');
-                if (changed) {
-                    virtualView = this.calculateVirtualViewport(visibleStates);
-                    diff = this.diffVirtualViewport(virtualView, 'second');
-                }
-            }
-            this.applyVirtualView(virtualView);
-        }
-        const { preRenderingCount, childrenWithPreRendering, childrenWithPreRenderingIndics } =
-            this.appendPreRenderingToViewport(visibleStates);
         if (isDebugUpdate) {
-            debugLog('log', 'updateListRenderAndRemeasureHeights update list render', 'origin', origin);
+            debugLog('log', 'updateListRenderAndRemeasureHeights', 'origin', origin);
         }
-        this.listRender.update(childrenWithPreRendering, this.editor, this.context, preRenderingCount, childrenWithPreRenderingIndics);
-        const remeasureIndics = this.getChangedIndics(previousInViewportChildren);
-        if (remeasureIndics.length) {
-            this.indicsOfNeedRemeasured$.next({ indics: remeasureIndics, tryUpdateViewport: true });
-        }
+        this.syncVirtualViewport('mutation');
     }
 
     updateContext() {
@@ -1494,6 +1600,16 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 const hasDomSelectionInEditor =
                     !!editorElement && editorElement.contains(domSelection.anchorNode) && editorElement.contains(domSelection.focusNode);
                 if (!hasDomSelectionInEditor) {
+                    if (
+                        this.isEnabledVirtualScroll() &&
+                        activeElement === el &&
+                        domSelection.rangeCount === 0 &&
+                        this.editor.selection &&
+                        EDITOR_TO_VIRTUAL_SCROLL_SELECTION.get(this.editor) === null &&
+                        this.inViewportIndics.length > 0
+                    ) {
+                        return;
+                    }
                     const clampedRange = !this.isTextInputOutsideFocused(activeElement)
                         ? this.clampTrailingExternalSelection(editorElement, domSelection)
                         : null;
@@ -2416,15 +2532,26 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
     ngOnDestroy() {
         this.isComposing = false;
         this.composition = null;
+        if (this.tryUpdateVirtualViewportAnimId) {
+            cancelAnimationFrame(this.tryUpdateVirtualViewportAnimId);
+            this.tryUpdateVirtualViewportAnimId = 0;
+        }
+        this.scrollEchoGuard.clear();
+        this.baselineAnchor = null;
         this.editorResizeObserver?.disconnect();
         this.editorScrollContainerResizeObserver?.disconnect();
-        this.windowResizeUnlisten?.();
+        this.clearWindowInteractionListeners();
+        if (this.hasEditableOverflowAnchorLock) {
+            releaseOverflowAnchorNone(this.elementRef.nativeElement);
+            this.hasEditableOverflowAnchorLock = false;
+        }
+        releaseOverflowAnchorNone(this.observedAnchorStyleElement);
+        this.observedAnchorStyleElement = null;
         NODE_TO_ELEMENT.delete(this.editor);
         this.manualListeners.forEach(manualListener => {
             manualListener();
         });
         this.destroy$.complete();
-        this.indicsOfNeedRemeasured$.complete();
         EDITOR_TO_ON_CHANGE.delete(this.editor);
     }
 }
