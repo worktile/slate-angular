@@ -804,6 +804,106 @@ describe('SlateEditable Virtual Scroll (Single-Ledger Window & Visual Anchor Loc
         fixture.destroy();
     });
 
+    it('should keep the mounted visual anchor locked when an on-screen block above it grows asynchronously via shared ResizeObserver', async () => {
+        const container = createScroller(360, 240);
+        const fixture = TestBed.createComponent(VirtualScrollEditableSpecHostComponent);
+        const hostComp = fixture.componentInstance;
+        hostComp.editor.getRoughHeight = () => 34;
+        hostComp.value = Array.from(
+            { length: 60 },
+            (_, i) =>
+                ({
+                    type: 'sized-block',
+                    customHeight: 40,
+                    children: [{ text: `Async row ${i}` }]
+                }) as any
+        );
+        hostComp.virtualScrollConfig = {
+            enabled: true,
+            scrollTop: 800,
+            scrollContainer: container
+        };
+
+        container.appendChild(fixture.nativeElement);
+        const unlisten = wireContainerScroll(container, hostComp, fixture);
+        fixture.detectChanges();
+        await fixture.whenStable();
+        container.scrollTop = 800;
+        container.dispatchEvent(new Event('scroll'));
+        await waitFrames(window, 3);
+        fixture.detectChanges();
+
+        const editableComponent = hostComp.editableComponent as any;
+        expect(editableComponent.mountedBlockResizeObserver).toBeDefined();
+
+        const containerTop = container.getBoundingClientRect().top;
+        const indices: number[] = editableComponent.inViewportIndics;
+        let anchorIndex = -1;
+        for (const idx of indices) {
+            const rect = AngularEditor.toDOMNode(hostComp.editor, hostComp.editor.children[idx] as Element).getBoundingClientRect();
+            if (rect.bottom - containerTop > 0 && rect.top - containerTop < 240) {
+                anchorIndex = idx;
+                break;
+            }
+        }
+        expect(anchorIndex).toBeGreaterThan(0);
+
+        const growingIndex = indices.find(idx => idx < anchorIndex)!;
+        expect(growingIndex).toBeDefined();
+
+        const anchorElement = hostComp.editor.children[anchorIndex] as Element;
+        const growingElement = hostComp.editor.children[growingIndex] as Element;
+        const anchorBefore =
+            AngularEditor.toDOMNode(hostComp.editor, anchorElement).getBoundingClientRect().top - containerTop;
+        const scrollTopBefore = container.scrollTop;
+        const growingDom = AngularEditor.toDOMNode(hostComp.editor, growingElement);
+
+        // Simulate an image/table/canvas finishing layout asynchronously without any Slate operation.
+        growingDom.style.height = '600px';
+        await waitFrames(window, 4);
+        fixture.detectChanges();
+
+        const anchorAfter =
+            AngularEditor.toDOMNode(hostComp.editor, anchorElement).getBoundingClientRect().top - containerTop;
+        expect(Math.abs(anchorAfter - anchorBefore)).toBeLessThanOrEqual(0.5);
+        expect(container.scrollTop).toBeGreaterThan(scrollTopBefore + 500);
+        expect(editableComponent.observedBlockTargets.size).toBeGreaterThan(0);
+
+        const snapshot = buildHeightsAndAccumulatedHeights(hostComp.editor, hostComp.editor.getAllVisibleStates());
+        expect(Math.abs(snapshot.heights[growingIndex] - 600)).toBeLessThanOrEqual(0.2);
+
+        const editableEl = AngularEditor.toDOMNode(hostComp.editor, hostComp.editor);
+        const topSpacer = editableEl.querySelector(`.${VIRTUAL_TOP_HEIGHT_CLASS_NAME}`) as HTMLElement;
+        const bottomSpacer = editableEl.querySelector(`.${VIRTUAL_BOTTOM_HEIGHT_CLASS_NAME}`) as HTMLElement;
+        const mountedSum: number = editableComponent.inViewportIndics.reduce(
+            (sum: number, idx: number) => sum + snapshot.heights[idx],
+            0
+        );
+        const topH = parseFloat(topSpacer.style.height || '0');
+        const bottomH = parseFloat(bottomSpacer.style.height || '0');
+        expect(Math.abs(topH + mountedSum + bottomH - snapshot.totalHeight)).toBeLessThanOrEqual(0.2);
+
+        // Growing a block BELOW the visual anchor should never move the scroll position.
+        const belowAnchorIndex = editableComponent.inViewportIndics.find((idx: number) => idx > anchorIndex + 2);
+        if (belowAnchorIndex !== undefined) {
+            const scrollTopBeforeBelowGrowth = container.scrollTop;
+            const anchorBeforeBelowGrowth =
+                AngularEditor.toDOMNode(hostComp.editor, anchorElement).getBoundingClientRect().top - containerTop;
+            const belowDom = AngularEditor.toDOMNode(hostComp.editor, hostComp.editor.children[belowAnchorIndex] as Element);
+            belowDom.style.height = '520px';
+            await waitFrames(window, 4);
+            fixture.detectChanges();
+
+            const anchorAfterBelowGrowth =
+                AngularEditor.toDOMNode(hostComp.editor, anchorElement).getBoundingClientRect().top - containerTop;
+            expect(Math.abs(anchorAfterBelowGrowth - anchorBeforeBelowGrowth)).toBeLessThanOrEqual(0.5);
+            expect(Math.abs(container.scrollTop - scrollTopBeforeBelowGrowth)).toBeLessThanOrEqual(0.5);
+        }
+
+        unlisten();
+        fixture.destroy();
+    });
+
     it('should lock reading block across 48-block batch collab inserts/deletes and section folds (with & without cursor) while keeping local edit auto-scroll', async () => {
         const container = createScroller(420, 320);
         const fixture = TestBed.createComponent(VirtualScrollEditableSpecHostComponent);
