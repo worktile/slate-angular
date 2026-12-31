@@ -4,6 +4,7 @@ export interface SlateVirtualScrollConfig {
     enabled?: boolean;
     scrollContainer?: HTMLElement | null;
     scrollTop: number;
+    overscanPx?: number;
 }
 
 export interface VirtualViewResult {

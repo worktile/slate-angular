@@ -12,48 +12,7 @@ import { DefaultElementFlavour } from '../../components/element.flavour';
 import { DefaultTextFlavour, VoidTextFlavour } from '../../components/text/default-text.flavour';
 import { BlockCardRef, FlavourRef } from '../flavour/ref';
 import { SlateBlockCard } from '../../components/block-card/block-card';
-import {
-    debugLog,
-    EDITOR_TO_ROOT_NODE_WIDTH,
-    getCachedHeightByElement,
-    isDebug,
-    VIRTUAL_TOP_HEIGHT_CLASS_NAME
-} from '../../utils/virtual-scroll';
-import { hasBeforeDomMove } from '../view-interface';
-
-export const PRE_RENDERING_ELEMENT_ON_TOP_CLASS = 'pre-rendering-element-on-top';
-
-export const setPreRenderingElementStyle = (editor: AngularEditor, rootNode: HTMLElement, isClear: boolean = false) => {
-    // if (isClear) {
-    //     rootNode.style.top = '';
-    //     rootNode.style.width = '';
-    //     rootNode.style.position = '';
-    //     rootNode.classList.remove(PRE_RENDERING_ELEMENT_ON_TOP_CLASS);
-    //     return;
-    // }
-    // const preRenderingWidth = EDITOR_TO_ROOT_NODE_WIDTH.get(editor) ?? 0;
-    // rootNode.style.top = '-100%';
-    // if (preRenderingWidth) {
-    //     rootNode.style.width = `${preRenderingWidth}px`;
-    // } else {
-    //     rootNode.style.width = '100%';
-    // }
-    // rootNode.style.position = 'absolute';
-    // rootNode.classList.add(PRE_RENDERING_ELEMENT_ON_TOP_CLASS);
-};
-
-export const updatePreRenderingElementWidth = (editor: AngularEditor) => {
-    const editorDom = AngularEditor.toDOMNode(editor, editor);
-    const rootNodes = editorDom.querySelectorAll<HTMLElement>(`.${PRE_RENDERING_ELEMENT_ON_TOP_CLASS}`);
-    const preRenderingWidth = EDITOR_TO_ROOT_NODE_WIDTH.get(editor) ?? 0;
-    rootNodes.forEach(rootNode => {
-        if (preRenderingWidth) {
-            rootNode.style.width = `${preRenderingWidth}px`;
-        } else {
-            rootNode.style.width = '100%';
-        }
-    });
-};
+import { getCachedHeightByElement, isDebug } from '../../utils/virtual-scroll';
 
 export class ListRender {
     private children: Descendant[] = [];
@@ -63,8 +22,6 @@ export class ListRender {
     private viewTypes: ViewType[] = [];
     private differ: IterableDiffer<any> | null = null;
     public initialized = false;
-    private preRenderingHTMLElement: HTMLElement[][] = [];
-    private virtualTopHeightElement: HTMLElement | null = null;
 
     constructor(
         private viewContext: SlateViewContext,
@@ -77,13 +34,16 @@ export class ListRender {
         children: Descendant[],
         parent: Ancestor,
         childrenContext: SlateChildrenContext,
-        preRenderingCount = 0,
-        childrenIndics?: number[]
+        childrenIndicsOrLegacyPreRenderCount?: number[] | number,
+        legacyChildrenIndics?: number[]
     ) {
+        const childrenIndics = Array.isArray(childrenIndicsOrLegacyPreRenderCount)
+            ? childrenIndicsOrLegacyPreRenderCount
+            : legacyChildrenIndics;
         this.initialized = true;
         this.children = children;
         const isRoot = parent === this.viewContext.editor;
-        const firstIndex = isRoot ? this.viewContext.editor.children.indexOf(children[0]) : 0;
+        const firstIndex = isRoot && children.length ? this.viewContext.editor.children.indexOf(children[0]) : 0;
         const parentPath = AngularEditor.findPath(this.viewContext.editor, parent);
         const getBlockIndex = (index: number) => {
             if (childrenIndics && childrenIndics[index] !== undefined) {
@@ -117,11 +77,14 @@ export class ListRender {
         children: Descendant[],
         parent: Ancestor,
         childrenContext: SlateChildrenContext,
-        preRenderingCount = 0,
-        childrenIndics?: number[]
+        childrenIndicsOrLegacyPreRenderCount?: number[] | number,
+        legacyChildrenIndics?: number[]
     ) {
+        const childrenIndics = Array.isArray(childrenIndicsOrLegacyPreRenderCount)
+            ? childrenIndicsOrLegacyPreRenderCount
+            : legacyChildrenIndics;
         if (!this.initialized || this.children.length === 0) {
-            this.initialize(children, parent, childrenContext, preRenderingCount, childrenIndics);
+            this.initialize(children, parent, childrenContext, childrenIndics);
             return;
         }
         if (!this.differ) {
@@ -129,29 +92,6 @@ export class ListRender {
         }
 
         const outletParent = this.getOutletParent();
-        if (this.preRenderingHTMLElement.length > 0) {
-            const preRenderingElement = [...this.preRenderingHTMLElement];
-            let previousRootNode = this.virtualTopHeightElement;
-            preRenderingElement.forEach((rootNodes, index) => {
-                if (hasBeforeDomMove(this.views[index])) {
-                    this.views[index].instance.beforeDomMove('virtual-scroll');
-                }
-                rootNodes.forEach(rootNode => {
-                    setPreRenderingElementStyle(this.viewContext.editor, rootNode, true);
-                    previousRootNode!.insertAdjacentElement('afterend', rootNode);
-                    previousRootNode = rootNode;
-                });
-                if (isDebug) {
-                    debugLog(
-                        'log',
-                        'preRenderingHTMLElement index: ',
-                        this.viewContext.editor.children.indexOf(this.children[index]),
-                        'is clear true'
-                    );
-                }
-            });
-            this.preRenderingHTMLElement = [];
-        }
         const diffResult = this.differ.diff(children);
         const parentPath = AngularEditor.findPath(this.viewContext.editor, parent);
         const isRoot = parent === this.viewContext.editor;
@@ -266,22 +206,6 @@ export class ListRender {
                 newContexts.push(context);
             });
             this.contexts = newContexts;
-        }
-        if (preRenderingCount > 0) {
-            for (let i = 0; i < preRenderingCount; i++) {
-                const rootNodes = [...getRootNodes(this.views[i], this.blockCards[i])];
-                rootNodes.forEach(rootNode => {
-                    setPreRenderingElementStyle(this.viewContext.editor, rootNode);
-                });
-                this.preRenderingHTMLElement.push(rootNodes);
-                if (!this.virtualTopHeightElement) {
-                    this.virtualTopHeightElement = rootNodes[0].parentElement!.querySelector(`.${VIRTUAL_TOP_HEIGHT_CLASS_NAME}`);
-                }
-                this.virtualTopHeightElement!.append(...rootNodes);
-                if (isDebug) {
-                    debugLog('log', 'preRenderingHTMLElement index: ', this.viewContext.editor.children.indexOf(children[i]));
-                }
-            }
         }
         if (isDebug && isRoot) {
             for (let i = 0; i < children.length; i++) {

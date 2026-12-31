@@ -514,18 +514,20 @@ describe('virtual-scroll-dom', () => {
             await waitForFrames(iframeWin);
             await waitForFrames(window);
 
-            // ResizeObserver MUST cache the 236px visible viewport height (250 - 14px horizontal scrollbar), NOT 1500px body height
+            // ResizeObserver MUST cache the 236px visible viewport height (250 - 14px horizontal scrollbar), NOT 1500px body height.
+            // With default 300px overscan, [0, 536) renders 22 blocks (strictly bounded << 60 blocks).
             expect(iframeDoc.body.getBoundingClientRect().height).toBeGreaterThanOrEqual(1500);
             expect(EDITOR_TO_VIEWPORT_HEIGHT.get(hostComp.editor)).toBe(236);
             expect(getViewportHeight(hostComp.editor)).toBe(236);
-            expect((hostComp.editableComponent as any).inViewportIndics.length).toBe(10);
+            expect((hostComp.editableComponent as any).inViewportIndics.length).toBe(22);
 
-            // Scroll to 50px and confirm rendered viewport remains 10 blocks [2..11], never expanding to all 60 blocks
+            // Scroll to 50px with overscanPx: 0 to verify exact visible window [50, 286) = 10 blocks [2..11], never all 60 blocks
             iframeWin.scrollTo({ top: 50, behavior: 'instant' as ScrollBehavior });
             hostComp.virtualScrollConfig = {
                 enabled: true,
                 scrollTop: 50,
-                scrollContainer: iframeDoc.body
+                scrollContainer: iframeDoc.body,
+                overscanPx: 0
             };
             fixture.detectChanges();
             await waitForFrames(iframeWin);
@@ -539,7 +541,8 @@ describe('virtual-scroll-dom', () => {
             hostComp.virtualScrollConfig = {
                 enabled: true,
                 scrollTop: 50,
-                scrollContainer: iframeDoc.documentElement
+                scrollContainer: iframeDoc.documentElement,
+                overscanPx: 0
             };
             fixture.detectChanges();
             await waitForFrames(iframeWin);
@@ -604,7 +607,8 @@ describe('virtual-scroll-dom', () => {
             hostComp.virtualScrollConfig = {
                 enabled: true,
                 scrollTop: 0,
-                scrollContainer: container
+                scrollContainer: container,
+                overscanPx: 0
             };
 
             container.appendChild(fixture.nativeElement);
@@ -624,7 +628,8 @@ describe('virtual-scroll-dom', () => {
             hostComp.virtualScrollConfig = {
                 enabled: true,
                 scrollTop: 100,
-                scrollContainer: container
+                scrollContainer: container,
+                overscanPx: 0
             };
             fixture.detectChanges();
             await waitForFrames(window);

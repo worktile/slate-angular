@@ -4,7 +4,8 @@
     outline: none;
     padding: 0 32px;
     white-space: break-spaces;
-    .virtual-top-height {
+    .virtual-top-height,
+    .virtual-bottom-height {
         overflow: hidden;
     }
     & [contenteditable='true'] {
