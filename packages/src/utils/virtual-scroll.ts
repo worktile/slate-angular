@@ -356,6 +356,7 @@ export const scrollToElement = (editor: AngularEditor, element: Element, scrollT
     let frameCount = 0;
     let lastCorrectionTargetTop: number | null = null;
     let unchangedAfterCorrectionFrames = 0;
+    let pendingPostScrollRender = roughMovedScroll;
     const state: ScrollToConvergenceState = {
         finished: false,
         cancelFrame: null,
@@ -401,7 +402,9 @@ export const scrollToElement = (editor: AngularEditor, element: Element, scrollT
                     finishScrollToConvergence(editor, state);
                     return;
                 }
+                const beforeRetryTop = host.getScrollTop();
                 scrollTo(retryTop);
+                pendingPostScrollRender = Math.abs(host.getScrollTop() - beforeRetryTop) > SCROLL_TO_CONVERGE_EPSILON_PX;
             }
             scheduleScrollConvergenceFrame(win, state, tick);
             return;
@@ -411,6 +414,12 @@ export const scrollToElement = (editor: AngularEditor, element: Element, scrollT
         const targetTopFromViewport = targetNode.getBoundingClientRect().top - viewportTop;
         const delta = targetTopFromViewport - businessTopOffset;
         if (Math.abs(delta) <= SCROLL_TO_CONVERGE_EPSILON_PX) {
+            if (pendingPostScrollRender) {
+                // Wait one frame for the async `scroll` -> `syncVirtualViewport` pass to mount/unmount blocks at the new scrollTop.
+                pendingPostScrollRender = false;
+                scheduleScrollConvergenceFrame(win, state, tick);
+                return;
+            }
             finishScrollToConvergence(editor, state);
             return;
         }
@@ -430,7 +439,9 @@ export const scrollToElement = (editor: AngularEditor, element: Element, scrollT
 
         lastCorrectionTargetTop = targetTopFromViewport;
         // The callback applies its own offset. Pass the block's absolute top in the current host.
-        scrollTo(host.getScrollTop() + targetTopFromViewport);
+        const beforeCorrectionTop = host.getScrollTop();
+        scrollTo(beforeCorrectionTop + targetTopFromViewport);
+        pendingPostScrollRender = Math.abs(host.getScrollTop() - beforeCorrectionTop) > SCROLL_TO_CONVERGE_EPSILON_PX;
         scheduleScrollConvergenceFrame(win, state, tick);
     };
 

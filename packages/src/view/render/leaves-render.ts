@@ -2,7 +2,7 @@ import { LeafPosition, Text } from 'slate';
 import { ComponentRef, EmbeddedViewRef, IterableDiffer, IterableDiffers, ViewContainerRef } from '@angular/core';
 import { ViewType } from '../../types/view';
 import { SlateLeafContext, SlateTextContext, SlateViewContext } from '../context';
-import { createEmbeddedViewOrComponentOrFlavour, getRootNodes, mount, mountOnItemChange, updateContext } from './utils';
+import { createEmbeddedViewOrComponentOrFlavour, destroyView, getRootNodes, mount, mountOnItemChange, updateContext } from './utils';
 import { FlavourRef } from '../flavour/ref';
 import { DefaultLeafFlavour } from '../../components/leaf/leaf.flavour';
 
@@ -62,10 +62,10 @@ export class LeavesRender {
                     const previousViewType = this.viewTypes[record.previousIndex];
                     if (previousViewType !== viewType) {
                         view = createEmbeddedViewOrComponentOrFlavour(viewType, context, this.viewContext, this.viewContainerRef);
-                        const firstRootNode = getRootNodes(previousView, null)[0];
+                        const previousRootNodes = getRootNodes(previousView, null);
                         const newRootNodes = getRootNodes(view, null);
-                        firstRootNode.replaceWith(...newRootNodes);
-                        previousView.destroy();
+                        previousRootNodes[0].replaceWith(...newRootNodes);
+                        destroyView(previousView);
                     } else {
                         view = previousView;
                         updateContext(previousView, context, this.viewContext);
@@ -76,7 +76,7 @@ export class LeavesRender {
             });
             diffResult.forEachRemovedItem(record => {
                 const view = this.views[record.previousIndex!];
-                view.destroy();
+                destroyView(view);
             });
             diffResult.forEachMovedItem(record => {
                 mountOnItemChange(record.currentIndex!, record.item, newViews, null, outletParent, firstRootNode, this.viewContext);
@@ -104,7 +104,7 @@ export class LeavesRender {
     }
 
     public destroy() {
-        this.views.forEach(view => view.destroy());
+        this.views.forEach(view => destroyView(view));
     }
 }
 

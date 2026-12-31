@@ -1,5 +1,6 @@
-import { ChangeDetectionStrategy, Component, ViewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, HostBinding, ViewChild } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideAnimations } from '@angular/platform-browser/animations';
 import { createEditor, Editor, Element, Transforms } from 'slate';
 import { AngularEditor } from '../../plugins/angular-editor';
 import { withAngular } from '../../plugins/with-angular';
@@ -13,8 +14,20 @@ import {
     VIRTUAL_BOTTOM_HEIGHT_CLASS_NAME,
     VIRTUAL_TOP_HEIGHT_CLASS_NAME
 } from '../../utils/virtual-scroll';
+import { BaseElementComponent } from '../../view/base';
 import { BaseElementFlavour } from '../../view/flavour/element';
 import { SlateEditable } from './editable.component';
+
+@Component({
+    selector: 'div[vs-animated-component-block]',
+    template: `<span></span>`,
+    changeDetection: ChangeDetectionStrategy.Eager,
+    standalone: true
+})
+class AnimatedComponentBlock extends BaseElementComponent {
+    @HostBinding('style.min-height.px') minHeight = 32;
+    @HostBinding('style.margin-bottom.px') marginBottom = 8;
+}
 
 class VariableHeightBlockFlavour extends BaseElementFlavour {
     render() {
@@ -60,6 +73,9 @@ class VirtualScrollEditableSpecHostComponent {
     renderElement = (element: Element) => {
         if ((element as any).type === 'sized-block') {
             return VariableHeightBlockFlavour;
+        }
+        if ((element as any).type === 'comp-block') {
+            return AnimatedComponentBlock;
         }
         return null;
     };
@@ -115,7 +131,7 @@ describe('SlateEditable Virtual Scroll (Single-Ledger Window & Visual Anchor Loc
     let sandbox: HTMLDivElement;
 
     beforeEach(() => {
-        configureBasicEditableTestingModule([VirtualScrollEditableSpecHostComponent]);
+        configureBasicEditableTestingModule([VirtualScrollEditableSpecHostComponent], [], [provideAnimations() as any]);
         sandbox = document.createElement('div');
         document.body.appendChild(sandbox);
     });
@@ -1589,6 +1605,72 @@ describe('SlateEditable Virtual Scroll (Single-Ledger Window & Visual Anchor Loc
         await waitFrames(window, 3);
         assertViewportFullyCoveredByBlocks();
 
+        unlisten();
+        fixture.destroy();
+    });
+
+    it('should synchronously detach non-BlockCard ComponentRef blocks under provideAnimations without zombie anchor drift or ResizeObserver loop errors', async () => {
+        const runtimeErrors: string[] = [];
+        const onWindowError = (event: ErrorEvent) => {
+            if (event.message) {
+                runtimeErrors.push(event.message);
+            }
+        };
+        window.addEventListener('error', onWindowError);
+
+        const container = createScroller(360, 240);
+        const fixture = TestBed.createComponent(VirtualScrollEditableSpecHostComponent);
+        const hostComp = fixture.componentInstance;
+        hostComp.editor.getRoughHeight = () => 34;
+
+        // Mix non-BlockCard Angular ComponentRef blocks (`comp-block`, like TheTodoItem) immediately above the target block
+        hostComp.value = Array.from({ length: 80 }, (_, i) => {
+            if (i % 6 === 2 || i % 6 === 3) {
+                return {
+                    type: 'comp-block',
+                    children: [{ text: `Component todo item ${i} with enough text to wrap` }]
+                } as any;
+            }
+            return {
+                type: 'sized-block',
+                customHeight: i % 5 === 0 ? 180 : 32,
+                marginBottom: 8,
+                children: [{ text: `Standard block ${i}` }]
+            } as any;
+        });
+        hostComp.virtualScrollConfig = {
+            enabled: true,
+            scrollTop: 0,
+            scrollContainer: container
+        };
+
+        container.appendChild(fixture.nativeElement);
+        const unlisten = wireContainerScroll(container, hostComp, fixture);
+        fixture.detectChanges();
+        await fixture.whenStable();
+        await waitFrames(window, 3);
+
+        const targetBlock = hostComp.editor.children[40] as Element;
+        scrollToElement(hostComp.editor, targetBlock, top => {
+            container.scrollTo({ top });
+        });
+
+        const converged = await waitUntil(() => !EDITOR_TO_IS_FROM_SCROLL_TO.get(hostComp.editor), window, 60);
+        expect(converged).toBeTrue();
+        await waitFrames(window, 4);
+
+        const targetDom = AngularEditor.toDOMNode(hostComp.editor, targetBlock);
+        const targetOffset = targetDom.getBoundingClientRect().top - container.getBoundingClientRect().top;
+        expect(Math.abs(targetOffset)).toBeLessThanOrEqual(1);
+
+        // Trigger width resize + async block height expansion and confirm 0 ResizeObserver loop errors
+        container.style.width = '240px';
+        await waitFrames(window, 4);
+        container.style.width = '360px';
+        await waitFrames(window, 4);
+        expect(runtimeErrors).toEqual([]);
+
+        window.removeEventListener('error', onWindowError);
         unlisten();
         fixture.destroy();
     });
