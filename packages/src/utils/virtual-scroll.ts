@@ -257,6 +257,7 @@ export const calcBusinessTop = (editor: AngularEditor) => {
 };
 
 const SCROLL_TO_MAX_FRAMES = 90;
+const SCROLL_TO_MOUNT_FRAMES = 3;
 const SCROLL_TO_CONVERGE_EPSILON_PX = 0.5;
 const SCROLL_TO_NO_PROGRESS_EPSILON_PX = 0.1;
 const SCROLL_TO_STABLE_FRAME_TOLERANCE = 2;
@@ -344,29 +345,31 @@ const scheduleScrollConvergenceFrame = (win: Window | null, state: ScrollToConve
     state.cancelFrame = () => clearTimeout(timeoutId);
 };
 
+const getRoughTargetScrollTop = (editor: AngularEditor, element: Element) => {
+    const anchorIndex = editor.children.indexOf(element);
+    if (anchorIndex < 0) {
+        return null;
+    }
+    const visibleStates = editor.getAllVisibleStates();
+    if (visibleStates[anchorIndex] === false) {
+        return null;
+    }
+    const { accumulatedHeights } = buildHeightsAndAccumulatedHeights(editor, visibleStates);
+    const businessTop = getBusinessTop(editor) || calcBusinessTop(editor);
+    return Math.max(0, (accumulatedHeights[anchorIndex] ?? 0) + businessTop);
+};
+
 export const scrollToElement = (editor: AngularEditor, element: Element, scrollTo: (scrollTop: number) => void) => {
     cancelScrollToElementConvergence(editor);
-    const children = editor.children;
-    if (!children.length) {
+    const roughTargetScrollTop = getRoughTargetScrollTop(editor, element);
+    if (roughTargetScrollTop === null) {
         return;
-    }
-    const anchorIndex = children.findIndex(item => item === element);
-    if (anchorIndex < 0) {
-        return;
-    }
-
-    const visibleStates = editor.getAllVisibleStates();
-    const { accumulatedHeights } = buildHeightsAndAccumulatedHeights(editor, visibleStates);
-    let businessTop = EDITOR_TO_BUSINESS_TOP.get(editor);
-    if (businessTop === undefined || businessTop === 0) {
-        businessTop = calcBusinessTop(editor);
     }
 
     const host = resolveVirtualScrollHost(editor);
     const win = resolveScrollConvergenceWindow(editor, host);
 
     // Phase 1: rough jump using the current height ledger so the target block gets mounted.
-    const roughTargetScrollTop = Math.max(0, (accumulatedHeights[anchorIndex] ?? 0) + businessTop);
     const beforeRoughScrollTop = host.getScrollTop();
     EDITOR_TO_IS_FROM_SCROLL_TO.set(editor, true);
     scrollTo(roughTargetScrollTop);
@@ -386,7 +389,7 @@ export const scrollToElement = (editor: AngularEditor, element: Element, scrollT
         businessTopOffset = roughTargetScrollTop;
     }
 
-    let requestedScrollTop = roughTargetScrollTop;
+    let missingFrames = 0;
     let frameCount = 0;
     let lastCorrectionTargetTop: number | null = null;
     let unchangedAfterCorrectionFrames = 0;
@@ -424,6 +427,21 @@ export const scrollToElement = (editor: AngularEditor, element: Element, scrollT
 
         const targetNode = resolveScrollToTargetNode(element);
         if (!targetNode) {
+            // Allow the scroll event and viewport render to run. Newly measured blocks
+            // may have pushed the target out of the window, so retry the rough jump once.
+            missingFrames += 1;
+            if (missingFrames >= 2 * SCROLL_TO_MOUNT_FRAMES) {
+                finishScrollToConvergence(editor, state);
+                return;
+            }
+            if (missingFrames === SCROLL_TO_MOUNT_FRAMES) {
+                const retryTop = getRoughTargetScrollTop(editor, element);
+                if (retryTop === null) {
+                    finishScrollToConvergence(editor, state);
+                    return;
+                }
+                scrollTo(retryTop);
+            }
             scheduleScrollConvergenceFrame(win, state, tick);
             return;
         }
@@ -450,8 +468,8 @@ export const scrollToElement = (editor: AngularEditor, element: Element, scrollT
         }
 
         lastCorrectionTargetTop = targetTopFromViewport;
-        requestedScrollTop += delta;
-        scrollTo(requestedScrollTop);
+        // The callback applies its own offset. Pass the block's absolute top in the current host.
+        scrollTo(host.getScrollTop() + targetTopFromViewport);
         scheduleScrollConvergenceFrame(win, state, tick);
     };
 

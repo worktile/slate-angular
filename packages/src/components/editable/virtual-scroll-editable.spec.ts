@@ -996,6 +996,70 @@ describe('SlateEditable Virtual Scroll (Single-Ledger Window & Visual Anchor Loc
         fixture.destroy();
     });
 
+    it('should reach the target on the first click after the preceding block shrinks offscreen', async () => {
+        const container = createScroller();
+        const fixture = TestBed.createComponent(VirtualScrollEditableSpecHostComponent);
+        const hostComp = fixture.componentInstance;
+        const { editor } = hostComp;
+        editor.getRoughHeight = () => 42;
+        hostComp.value = Array.from(
+            { length: 80 },
+            (_, i) =>
+                ({
+                    type: 'sized-block',
+                    customHeight: i === 39 ? 600 : 42,
+                    children: [{ text: `Row ${i}` }]
+                }) as any
+        );
+        hostComp.virtualScrollConfig = { enabled: true, scrollTop: 0, scrollContainer: container };
+        container.appendChild(fixture.nativeElement);
+        const unlisten = wireContainerScroll(container, hostComp, fixture);
+        fixture.detectChanges();
+        await fixture.whenStable();
+        await waitFrames();
+
+        // Measure the tall block, then edit it while its cached height is still 600px.
+        container.scrollTop = 39 * 42;
+        await waitFrames();
+        expect(buildHeightsAndAccumulatedHeights(editor, editor.getAllVisibleStates()).heights[39]).toBe(600);
+        container.scrollTop = 0;
+        await waitFrames();
+        expect((hostComp.editableComponent as any).inViewportIndics).not.toContain(39);
+        Transforms.setNodes(editor, { customHeight: 42 } as any, { at: [39] });
+        fixture.detectChanges();
+        await waitFrames();
+
+        const target = editor.children[40] as Element;
+        const requests: number[] = [];
+        scrollToElement(editor, target, top => {
+            requests.push(top);
+            container.scrollTop = top - 52;
+        });
+        await waitFrames(window, 8);
+        expect(requests).toEqual([39 * 42 + 600, 40 * 42]);
+        expect(EDITOR_TO_IS_FROM_SCROLL_TO.get(editor)).toBeFalse();
+        expect(AngularEditor.toDOMNode(editor, target).getBoundingClientRect().top - container.getBoundingClientRect().top).toBe(52);
+
+        unlisten();
+        fixture.destroy();
+    });
+
+    it('should only retry the latest jump once and stop if the target never mounts', async () => {
+        const editor = withAngular(createEditor());
+        const first = { type: 'paragraph', children: [{ text: 'First' }] } as Element;
+        const second = { type: 'paragraph', children: [{ text: 'Second' }] } as Element;
+        editor.children = [first, second];
+        const previous = jasmine.createSpy('previous');
+        const latest = jasmine.createSpy('latest');
+
+        scrollToElement(editor, first, previous);
+        scrollToElement(editor, second, latest);
+        await waitFrames(window, 8);
+        expect(previous).toHaveBeenCalledTimes(1);
+        expect(latest).toHaveBeenCalledTimes(2);
+        expect(EDITOR_TO_IS_FROM_SCROLL_TO.get(editor)).toBeFalse();
+    });
+
     it('should converge scrollToElement in window page-scroll mode and preserve business offset', async () => {
         const iframe = document.createElement('iframe');
         Object.assign(iframe.style, { width: '400px', height: '240px', border: '0' });
@@ -1078,7 +1142,7 @@ describe('SlateEditable Virtual Scroll (Single-Ledger Window & Visual Anchor Loc
         fixture.destroy();
     });
 
-    it('should cancel scrollToElement convergence immediately when user wheel or touch input happens', async () => {
+    it('should cancel scrollToElement immediately on user scroll input or a container change', async () => {
         const container = createScroller(360, 240);
         const fixture = TestBed.createComponent(VirtualScrollEditableSpecHostComponent);
         const hostComp = fixture.componentInstance;
@@ -1104,30 +1168,35 @@ describe('SlateEditable Virtual Scroll (Single-Ledger Window & Visual Anchor Loc
         await fixture.whenStable();
         await waitFrames(window, 3);
 
-        let scrollToCalls = 0;
-        scrollToElement(hostComp.editor, hostComp.editor.children[40] as Element, top => {
-            scrollToCalls += 1;
-            container.scrollTop = Math.max(0, top - 52);
-        });
-        expect(scrollToCalls).toBe(1);
+        const { editor } = hostComp;
+        const target = editor.children[40] as Element;
+        const rect = container.getBoundingClientRect();
+        for (const event of [
+            new WheelEvent('wheel', { deltaY: -40 }),
+            new Event('touchstart'),
+            new KeyboardEvent('keydown', { key: 'PageDown' }),
+            new MouseEvent('mousedown', { clientX: rect.right - 2, clientY: rect.top + 60 })
+        ]) {
+            const scrollTo = jasmine.createSpy('scrollTo').and.callFake((top: number) => (container.scrollTop = top - 52));
+            scrollToElement(editor, target, scrollTo);
+            // Interrupt PageDown after the first correction, the other inputs during the rough jump.
+            if (event.type === 'keydown') {
+                expect(await waitUntil(() => scrollTo.calls.count() === 2, window, 8)).toBeTrue();
+            }
+            expect(EDITOR_TO_IS_FROM_SCROLL_TO.get(editor)).withContext(event.type).toBeTrue();
+            const callsBeforeInput = scrollTo.calls.count();
+            container.dispatchEvent(event);
+            expect(EDITOR_TO_IS_FROM_SCROLL_TO.get(editor)).withContext(event.type).toBeFalse();
+            container.scrollTop = 400;
+            await waitFrames(window, 4);
+            expect(scrollTo).withContext(event.type).toHaveBeenCalledTimes(callsBeforeInput);
+            expect(container.scrollTop).toBe(400);
+        }
 
-        window.dispatchEvent(new WheelEvent('wheel', { deltaY: -40 }));
-        await waitFrames(window, 6);
+        scrollToElement(editor, target, top => (container.scrollTop = top - 52));
+        hostComp.virtualScrollConfig = { enabled: true, scrollTop: 0, scrollContainer: createScroller() };
         fixture.detectChanges();
-        expect(scrollToCalls).toBe(1);
-        expect(EDITOR_TO_IS_FROM_SCROLL_TO.get(hostComp.editor)).toBeFalse();
-
-        scrollToElement(hostComp.editor, hostComp.editor.children[65] as Element, top => {
-            scrollToCalls += 1;
-            container.scrollTop = Math.max(0, top - 52);
-        });
-        expect(scrollToCalls).toBe(2);
-
-        window.dispatchEvent(new Event('touchstart', { bubbles: true }));
-        await waitFrames(window, 6);
-        fixture.detectChanges();
-        expect(scrollToCalls).toBe(2);
-        expect(EDITOR_TO_IS_FROM_SCROLL_TO.get(hostComp.editor)).toBeFalse();
+        expect(EDITOR_TO_IS_FROM_SCROLL_TO.get(editor)).toBeFalse();
 
         unlisten();
         fixture.destroy();

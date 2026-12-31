@@ -104,6 +104,8 @@ import { ListRender } from '../../view/render/list-render';
 // not correctly clipboardData on beforeinput
 const forceOnDOMPaste = IS_SAFARI;
 
+const VERTICAL_SCROLL_KEYS = ['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', ' '];
+
 const OVERFLOW_ANCHOR_REFS = new WeakMap<HTMLElement, { count: number; previousValue: string }>();
 
 const acquireOverflowAnchorNone = (element: HTMLElement | null | undefined) => {
@@ -228,6 +230,9 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
         const containerChanged = previousContainer !== (config?.scrollContainer ?? null);
         const enabledChanged = previousEnabled !== !!config?.enabled;
         const overscanChanged = previousOverscan !== config?.overscanPx;
+        if (containerChanged || !config?.enabled) {
+            cancelScrollToElementConvergence(this.editor);
+        }
         if (this.virtualScrollInitialized && containerChanged) {
             this.scrollEchoGuard.clear();
             this.baselineAnchor = null;
@@ -662,6 +667,9 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
                 (event: MouseEvent) => {
                     const host = resolveVirtualScrollHost(this.editor, this.virtualScrollConfig);
                     this.isDraggingScrollbar = host.isPointOnScrollbar(event);
+                    if (this.isDraggingScrollbar) {
+                        cancelScrollToElementConvergence(this.editor);
+                    }
                     if (
                         !this.isDraggingScrollbar &&
                         event.button === 0 &&
@@ -702,7 +710,16 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             };
             addWinListener('wheel', clearScrollbarDragOnly, { capture: true, passive: true });
             addWinListener('touchstart', clearScrollbarDragOnly, { capture: true, passive: true });
-            addWinListener('keydown', clearScrollbarDragOnly, true);
+            addWinListener(
+                'keydown',
+                event => {
+                    clearScrollbarDragOnly();
+                    if (VERTICAL_SCROLL_KEYS.includes(event.key)) {
+                        cancelScrollToElementConvergence(this.editor);
+                    }
+                },
+                true
+            );
         }
     }
 
