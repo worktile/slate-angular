@@ -72,6 +72,7 @@ import {
     calcBusinessTop,
     calcHeightByElement,
     calculateViewportWindow,
+    cancelScrollToElementConvergence,
     computeAnchorScrollAdjustment,
     createScrollEchoGuard,
     debugLog,
@@ -2668,6 +2669,7 @@ export class SlateEditable implements OnInit, OnChanges, OnDestroy, AfterViewChe
             cancelAnimationFrame(this.tryUpdateVirtualViewportAnimId);
             this.tryUpdateVirtualViewportAnimId = 0;
         }
+        cancelScrollToElementConvergence(this.editor);
         this.scrollEchoGuard.clear();
         this.baselineAnchor = null;
         this.editorResizeObserver?.disconnect();

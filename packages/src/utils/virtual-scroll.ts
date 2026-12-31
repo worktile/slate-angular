@@ -256,7 +256,96 @@ export const calcBusinessTop = (editor: AngularEditor) => {
     return businessTop;
 };
 
+const SCROLL_TO_MAX_FRAMES = 90;
+const SCROLL_TO_CONVERGE_EPSILON_PX = 0.5;
+const SCROLL_TO_NO_PROGRESS_EPSILON_PX = 0.1;
+const SCROLL_TO_STABLE_FRAME_TOLERANCE = 2;
+
+interface ScrollToConvergenceState {
+    finished: boolean;
+    cancelFrame: (() => void) | null;
+    unlisten: () => void;
+}
+
+const EDITOR_TO_SCROLL_TO_CONVERGENCE = new WeakMap<AngularEditor, ScrollToConvergenceState>();
+
+const finishScrollToConvergence = (editor: AngularEditor, state: ScrollToConvergenceState) => {
+    if (state.finished) {
+        return;
+    }
+    state.finished = true;
+    state.cancelFrame?.();
+    state.cancelFrame = null;
+    state.unlisten();
+    if (EDITOR_TO_SCROLL_TO_CONVERGENCE.get(editor) === state) {
+        EDITOR_TO_SCROLL_TO_CONVERGENCE.delete(editor);
+        EDITOR_TO_IS_FROM_SCROLL_TO.set(editor, false);
+    }
+};
+
+export const cancelScrollToElementConvergence = (editor: AngularEditor) => {
+    const state = EDITOR_TO_SCROLL_TO_CONVERGENCE.get(editor);
+    if (state) {
+        finishScrollToConvergence(editor, state);
+    }
+};
+
+const resolveScrollToTargetNode = (element: Element): HTMLElement | null => {
+    const view = ELEMENT_TO_COMPONENT.get(element) as { nativeElement?: HTMLElement } | undefined;
+    if (!view?.nativeElement || !view.nativeElement.isConnected) {
+        return null;
+    }
+    const target = resolveBlockMeasureTarget(view.nativeElement);
+    return target && target.isConnected ? target : null;
+};
+
+const resolveScrollConvergenceWindow = (editor: AngularEditor, host: VirtualScrollHost): Window | null => {
+    try {
+        const doc = host.anchorStyleElement?.ownerDocument ?? EDITOR_TO_ELEMENT.get(editor)?.ownerDocument;
+        if (doc?.defaultView) {
+            return doc.defaultView;
+        }
+    } catch {
+        // fall through to editor window
+    }
+    try {
+        const editorWin = AngularEditor.getWindow(editor);
+        if (editorWin) {
+            return editorWin;
+        }
+    } catch {
+        // fall through to global window
+    }
+    return typeof window !== 'undefined' ? window : null;
+};
+
+const scheduleScrollConvergenceFrame = (win: Window | null, state: ScrollToConvergenceState, callback: () => void) => {
+    if (state.finished) {
+        return;
+    }
+    const run = () => {
+        if (state.finished) {
+            return;
+        }
+        state.cancelFrame = null;
+        callback();
+    };
+    if (win && typeof win.requestAnimationFrame === 'function') {
+        const frameId = win.requestAnimationFrame(run);
+        state.cancelFrame = () => win.cancelAnimationFrame(frameId);
+        return;
+    }
+    if (typeof requestAnimationFrame === 'function') {
+        const frameId = requestAnimationFrame(run);
+        state.cancelFrame = () => cancelAnimationFrame(frameId);
+        return;
+    }
+    const timeoutId = setTimeout(run, 16) as unknown as number;
+    state.cancelFrame = () => clearTimeout(timeoutId);
+};
+
 export const scrollToElement = (editor: AngularEditor, element: Element, scrollTo: (scrollTop: number) => void) => {
+    cancelScrollToElementConvergence(editor);
     const children = editor.children;
     if (!children.length) {
         return;
@@ -265,26 +354,106 @@ export const scrollToElement = (editor: AngularEditor, element: Element, scrollT
     if (anchorIndex < 0) {
         return;
     }
+
     const visibleStates = editor.getAllVisibleStates();
     const { accumulatedHeights } = buildHeightsAndAccumulatedHeights(editor, visibleStates);
     let businessTop = EDITOR_TO_BUSINESS_TOP.get(editor);
     if (businessTop === undefined || businessTop === 0) {
         businessTop = calcBusinessTop(editor);
     }
-    scrollTo(Math.max(0, (accumulatedHeights[anchorIndex] ?? 0) + businessTop));
-    EDITOR_TO_IS_FROM_SCROLL_TO.set(editor, true);
-    const clearScrollToFlag = () => {
-        setTimeout(() => {
-            EDITOR_TO_IS_FROM_SCROLL_TO.set(editor, false);
-        }, 0);
-    };
+
     const host = resolveVirtualScrollHost(editor);
-    const win = host.anchorStyleElement?.ownerDocument?.defaultView ?? (typeof window !== 'undefined' ? window : null);
-    if (win && typeof win.requestAnimationFrame === 'function') {
-        win.requestAnimationFrame(clearScrollToFlag);
-    } else if (typeof requestAnimationFrame === 'function') {
-        requestAnimationFrame(clearScrollToFlag);
-    } else {
-        clearScrollToFlag();
+    const win = resolveScrollConvergenceWindow(editor, host);
+
+    // Phase 1: rough jump using the current height ledger so the target block gets mounted.
+    const roughTargetScrollTop = Math.max(0, (accumulatedHeights[anchorIndex] ?? 0) + businessTop);
+    const beforeRoughScrollTop = host.getScrollTop();
+    EDITOR_TO_IS_FROM_SCROLL_TO.set(editor, true);
+    scrollTo(roughTargetScrollTop);
+
+    // Infer the business top offset applied by the caller's `scrollTo` callback (e.g., a sticky toolbar offset).
+    const afterRoughScrollTop = host.getScrollTop();
+    const maxScrollTopAfterRough = host.getMaxScrollTop();
+    const roughMovedScroll = Math.abs(afterRoughScrollTop - beforeRoughScrollTop) > SCROLL_TO_CONVERGE_EPSILON_PX;
+    const atTopBound = afterRoughScrollTop <= SCROLL_TO_CONVERGE_EPSILON_PX;
+    const atBottomBound =
+        maxScrollTopAfterRough > SCROLL_TO_CONVERGE_EPSILON_PX &&
+        afterRoughScrollTop >= maxScrollTopAfterRough - SCROLL_TO_CONVERGE_EPSILON_PX;
+    let businessTopOffset = 0;
+    if (!atBottomBound && (roughMovedScroll || Math.abs(afterRoughScrollTop - roughTargetScrollTop) <= SCROLL_TO_CONVERGE_EPSILON_PX)) {
+        businessTopOffset = roughTargetScrollTop - afterRoughScrollTop;
+    } else if (atTopBound && roughTargetScrollTop > SCROLL_TO_CONVERGE_EPSILON_PX) {
+        businessTopOffset = roughTargetScrollTop;
     }
+
+    let requestedScrollTop = roughTargetScrollTop;
+    let frameCount = 0;
+    let lastCorrectionTargetTop: number | null = null;
+    let unchangedAfterCorrectionFrames = 0;
+    const state: ScrollToConvergenceState = {
+        finished: false,
+        cancelFrame: null,
+        unlisten: () => {}
+    };
+
+    const cancelOnUserInput = () => {
+        finishScrollToConvergence(editor, state);
+    };
+    if (win) {
+        const captureOptions: AddEventListenerOptions = { capture: true, passive: true };
+        win.addEventListener('wheel', cancelOnUserInput, captureOptions);
+        win.addEventListener('touchstart', cancelOnUserInput, captureOptions);
+        win.addEventListener('touchmove', cancelOnUserInput, captureOptions);
+        state.unlisten = () => {
+            win.removeEventListener('wheel', cancelOnUserInput, { capture: true });
+            win.removeEventListener('touchstart', cancelOnUserInput, { capture: true });
+            win.removeEventListener('touchmove', cancelOnUserInput, { capture: true });
+        };
+    }
+    EDITOR_TO_SCROLL_TO_CONVERGENCE.set(editor, state);
+
+    const tick = () => {
+        if (state.finished) {
+            return;
+        }
+        frameCount += 1;
+        if (frameCount > SCROLL_TO_MAX_FRAMES) {
+            finishScrollToConvergence(editor, state);
+            return;
+        }
+
+        const targetNode = resolveScrollToTargetNode(element);
+        if (!targetNode) {
+            scheduleScrollConvergenceFrame(win, state, tick);
+            return;
+        }
+
+        const viewportTop = host.getViewportTop();
+        const targetTopFromViewport = targetNode.getBoundingClientRect().top - viewportTop;
+        const delta = targetTopFromViewport - businessTopOffset;
+        if (Math.abs(delta) <= SCROLL_TO_CONVERGE_EPSILON_PX) {
+            finishScrollToConvergence(editor, state);
+            return;
+        }
+
+        if (lastCorrectionTargetTop !== null) {
+            if (Math.abs(targetTopFromViewport - lastCorrectionTargetTop) <= SCROLL_TO_NO_PROGRESS_EPSILON_PX) {
+                unchangedAfterCorrectionFrames += 1;
+                if (unchangedAfterCorrectionFrames >= SCROLL_TO_STABLE_FRAME_TOLERANCE) {
+                    finishScrollToConvergence(editor, state);
+                    return;
+                }
+                scheduleScrollConvergenceFrame(win, state, tick);
+                return;
+            }
+            unchangedAfterCorrectionFrames = 0;
+        }
+
+        lastCorrectionTargetTop = targetTopFromViewport;
+        requestedScrollTop += delta;
+        scrollTo(requestedScrollTop);
+        scheduleScrollConvergenceFrame(win, state, tick);
+    };
+
+    scheduleScrollConvergenceFrame(win, state, tick);
 };
